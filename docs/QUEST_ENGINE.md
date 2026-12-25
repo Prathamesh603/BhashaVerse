@@ -1,458 +1,728 @@
 # Quest Engine
 
-> Status: Design baseline · Research snapshot: 2026-12-25
-> Related: [AI_CONVERSATION_ARCHITECTURE.md](AI_CONVERSATION_ARCHITECTURE.md) · [DATABASE_DESIGN.md](DATABASE_DESIGN.md) · [API_DESIGN.md](API_DESIGN.md) · [GAME_WORLD_DESIGN.md](GAME_WORLD_DESIGN.md)
+> Status: Planning baseline · Research snapshot: 2026-12-25 · Browser-only Three.js + WebGPU
+> Related: [SYSTEM_ARCHITECTURE.md](SYSTEM_ARCHITECTURE.md) · [AI_CONVERSATION_ARCHITECTURE.md](AI_CONVERSATION_ARCHITECTURE.md) · [DATABASE_DESIGN.md](DATABASE_DESIGN.md) · [API_DESIGN.md](API_DESIGN.md) · [PRODUCT_REQUIREMENTS.md](PRODUCT_REQUIREMENTS.md)
 
-## 1. Purpose
+## 1. Purpose and Scope
 
-The quest engine turns real-world-style conversations and world actions into clear goals, progress, feedback, and rewards. It is the **authority** for whether a quest objective is complete. It answers three questions deterministically:
+The quest engine turns everyday communication acts into authored, verifiable goals. It lives inside the FastAPI platform modular monolith and is the **sole authority** for objective state, quest completion, and reward eligibility. It answers three deterministic questions:
 
-1. What is this player trying to accomplish in this quest, language, and level band?
+1. What is this player trying to accomplish, in which language, band, zone, and world?
 2. What evidence is acceptable proof that a step happened?
-3. When is the quest complete, what reward is granted, and can the answer be reproduced from the audit trail?
+3. When is the quest complete, what reward is granted, and can the decision be reproduced from the audit trail?
 
-It is not an LLM-driven story generator. Quests are authored, validated, versioned content; AI only provides dialogue and candidate semantic evidence. This keeps progression fair, testable, safe, and cheap to run.
+The engine is **not** an LLM story generator. Quest definitions are authored, validated, versioned content in `content/quests`. The AI conversation pipeline supplies dialogue and **candidate evidence** only. Deterministic platform code validates that evidence, applies world events, and owns XP, badges, streaks, levels, and permissions.
 
-## 2. Design Principles
+The browser client (Three.js + WebGPU/WebGL2, DOM/React UI) renders quest UI, hints, and debriefs. It never computes completion, rewards, or hidden parameters. The Colyseus zone room simulates movement, triggers, and NPC actors, and emits authenticated world events. The AI gateway runs the STT → dialogue → TTS pipeline and a separate evaluator call.
 
-| Principle | Consequence |
-|---|---|
-| **Server-authoritative** | Only the quest engine mutates objective state. Clients, zone servers, and AI models send events/evidence, never completion decisions. |
-| **Represent intent, not exact sentences** | Objectives match semantic facts (e.g., "asked where the ticket counter is") with multiple valid phrasings in each language, not a single scripted line. |
-| **Allow-list evidence** | Evaluators may submit only facts defined for the active objective. Unknown facts, wrong types, and low confidence are rejected. |
-| **Deterministic where possible** | Positions, triggers, ownership, items, payments, and counts are world events. Speech evidence is explicit, confidence-gated, and never trusted blindly. |
-| **Replayable and audit-friendly** | Every transition has an immutable event/evidence record, quest version, rule version, and idempotency key. |
-| **Reusable across languages and cities** | The same scenario template can be localized and instantiated in any city/zone using bindings and parameters. |
-| **No dead ends** | Players can retry, abandon, accept again, and get progressive hints. Failure never removes earned rewards. |
-| **Safe randomness** | Randomization picks from validated parameter domains that preserve solvability and evaluator facts. |
+## 2. Requirements and Design Principles
+
+| Principle | Requirement | Consequence |
+|---|---|---|
+| **Communication is the goal** | Objectives represent real-world language functions (ask directions, state a destination, request a ticket, clarify, negotiate, thank). | Author from a task and intent, not from a sentence to recite. |
+| **Communication quests are primary** | Every required objective is grounded in an in-world action or an allowed speech act; no vocabulary drills. | Objectives type to `spoken`, `world`, `composite`, or later `counted`. |
+| **AI is a supplier, not an authority** | The dialogue model and evaluator never mutate quest state, XP, inventory, or permissions. | Evidence enters through one internal, authenticated, idempotent pipeline. |
+| **Evidence-based completion** | Completion is a deterministic boolean expression over accepted, allow-listed evidence and validated world events. | The engine can reject, ignore, or defer any malformed, low-confidence, out-of-role, or forged input. |
+| **Replayability** | Quests can be replayed with safe randomized parameters and variants; practice replays do not distort progression. | Seed domains are closed, finite, and solvability-checked. First-time rewards are idempotent. |
+| **Language and level reuse** | One structural quest works across `en-IN`, `hi-IN`, `kn-IN`, `mr-IN` and bands L0–L4. | Localization keys, locale packs, and band policies are data, not code forks. |
+| **Fairness and no dead ends** | Wrong attempts are not punished; players can retry, abandon, or accept again; hints progress without revealing the answer immediately. | No punitive failure in normal play; completed rewards are never removed. |
+| **Idempotency and audit** | Every transition is reproducible from evidence, quest version, rule version, and idempotency key. | Unique constraints on evidence, reward, ledger, and event IDs. |
+| **Safety by construction** | Prompt injection, evaluator poisoning, replay, and client tampering cannot force completion. | Closed fact schemas, role/source allow-lists, thresholds, server-owned parameters, deterministic validation. |
+| **Browser-first truth** | Quest state survives refresh, reconnect, zone travel, and zone room restart. | Durable state lives in PostgreSQL; rooms and Redis hold only ephemeral coordination. |
 
 ## 3. Domain Model
 
-```mermaid
-flowchart TB
-    Def["Quest definition<br/>versioned, localized template"] --> Instance["Quest instance<br/>player + language + band + seed + version"]
-    Instance --> Objectives["Objective instances<br/>state, progress, parameters"]
-    Objectives --> Evidence["Evidence records<br/>fact, source, turn/event, confidence, status"]
-    Objectives --> Rewards["Reward events<br/>XP, badge, unlock"]
-    Instance --> Events["Quest event log<br/>immutable transitions"]
-    Evidence --> Engine["Quest engine<br/>validate + transition"]
-    Events --> Engine
-    Engine --> Progression["Progression ledger"]
-```
+### 3.1 Core concepts
 
 | Concept | Definition |
 |---|---|
-| **Quest definition** | Authored template in `content/quests`, versioned. Contains metadata, objectives, completion conditions, reward rules, NPC bindings, hints, and localization keys. |
-| **Quest instance** | A player's run of a quest in one language/world. Stores quest version, band at start, seed, status, timestamps, and objective states. |
-| **Objective** | A single required or optional step within a quest. Has an objective ID, type, evaluation rules, progress requirements, and completion conditions. |
-| **Objective instance** | Runtime state for an objective: status, progress counters, chosen randomized parameters, evidence set, timestamps. |
-| **Fact** | An allow-listed, typed unit of evidence for an objective (e.g., `destination_stated=platform 3`, `asked_for_ticket_counter=true`, `arrived_at_platform=3`). |
-| **Evidence** | A submitted instance of a fact, with source (`asr_turn`, `zone_event`, `dialogue_action`), source ID, confidence, payload, and accepted/rejected status. |
-| **Reward event** | An idempotent request to grant XP/badge/unlock, written to the progression ledger. |
-| **Hint** | An authored, progressively more specific nudge shown after failed attempts or inactivity. |
-| **Band** | Player proficiency band (L0–L4). It affects NPC language and hint specificity; it does not change what counts as success unless the quest version explicitly defines band-specific variants. |
+| **Quest definition** | A versioned authored template in `content/quests` (`station.find_your_platform` at `1.0.0`). Contains metadata, objectives, fact definitions, evidence rules, NPC role bindings, parameters, completion expression, rewards, hints, and localization keys. |
+| **Quest variant** | A named override of a base definition (for example a faster `practice` variant, an L0 scaffolded variant, or a seasonal event variant). Variants inherit facts and change only declared fields and reward rules. |
+| **Quest instance** | One player's run of a definition in one world/language/zone. Stores definition ID and version, language, band snapshot, seed, selected parameters, status, timestamps, and optimistic lock version. |
+| **Objective** | A required or optional step in a definition. Types: `spoken`, `world`, `composite`, and later `counted`. |
+| **Objective instance** | Runtime state per objective: status, progress, accepted fact IDs, counters, hint level, timestamps. |
+| **Fact** | An allow-listed typed unit of evidence (`asked_ticket_counter_location: bool`, `stated_destination: enum`, `arrived_at_platform: event`). |
+| **Evidence requirement** | The rule binding a fact to a source (`asr_turn`, `zone_event`), allowed NPC roles, a confidence threshold, domain/parameter matching, and optional multi-turn rule. |
+| **Evidence record** | One submitted fact or event, accepted or rejected, with source ID, confidence, reason code, prompt/evaluator versions, and idempotency key. |
+| **World event** | A typed, server-authenticated fact about the zone simulation (`player.entered_area`, `object.used`, `npc.interaction_started`). It describes what happened; the engine decides meaning. |
+| **Context** | The bounded, player-scoped state the AI gateway may read to assemble prompts and evaluator inputs: active objectives, allowed facts, visible parameters, NPC role bindings, band, and scene facts. |
+| **Completion rule** | A validated boolean expression over objective instances and, for composite objectives, over fact IDs. |
+| **Reward rule** | A versioned declaration of XP, badge, streak credit, or unlock granted on a transition. Rewards are emitted as idempotent ledger requests. |
+| **Hint** | Ordered, localized, progressively specific authored guidance. Hints never give the exact answer at level 1. |
+| **Band** | Player proficiency setting L0–L4. It affects NPC language and hint scaffolding; it never silently lowers and never changes success criteria unless the definition declares a band-specific variant. |
+| **Evaluator binding** | The versioned evaluator prompt/model route and closed output schema used for an objective's spoken facts. |
+| **NPC binding** | The role-to-NPC mapping (for example `ticket_clerk` → `station.ticket_clerk_01/02`) plus what each role is allowed to know. |
 
-### 3.1 Quest lifecycle
+### 3.2 Relationships
 
 ```mermaid
-stateDiagram-v2
-    [*] --> Available
-    Available --> Active: accept
-    Active --> Completed: completion conditions met
-    Active --> Abandoned: player abandons
-    Active --> Failed: hard failure rule
-    Abandoned --> Available: accept again
-    Failed --> Available: retry
-    Completed --> [*]
+flowchart TB
+    Def["Quest definition<br/>+ version + variants"] --> Inst["Quest instance<br/>player + world + language + band + seed"]
+    Inst --> Obj["Objective instances<br/>status + progress + hints"]
+    Obj --> Ev["Evidence records<br/>accepted / rejected + reason"]
+    Obj --> WEv["World events<br/>zone_instance + event_id"]
+    Inst --> Ev
+    Inst --> Rew["Reward events<br/>idempotent"]
+    Inst --> QEv["Quest event log<br/>outbox transitions"]
+    Def -.->|"parameters + visibility"| Inst
+    Ev --> Eng["Deterministic quest engine<br/>validate + transition"]
+    WEv --> Eng
+    Obj --> Eng
+    Eng --> Rew
+    Rew --> Prog["Progression ledger<br/>XP + badges + streaks"]
+    Eng --> Out["Outbox<br/>quest.progress + quest.completed"]
 ```
 
-For version 1, **there is no punitive failure**. A quest can be abandoned and retried; wrong attempts simply do not advance objectives. A "failed" state exists in the model only for future explicit rules (e.g., time-limited events) and must be avoidable in normal play. Completion is permanent for that quest instance; replaying a completed template creates a new instance (if allowed) with separate rewards or practice-only status.
+### 3.3 Versioning rules
 
-## 4. Quest Definition Format
+- Quest definitions use semantic versions (`1.0.0`). A quest instance pins `quest_definition_id` and `quest_version` at accept time and keeps those rules for its lifetime.
+- Live versions are immutable. Editing a live quest creates a new version; active instances either finish on their original version or are migrated by an explicit, tested migration operation.
+- Fact IDs are stable within a quest ID. A fact ID must never change meaning across versions; introduce a new fact ID instead.
+- Evaluator prompts (`evaluator.objective.v2`), reward rules (`xp_rules.v1`), and completion expressions are versioned separately. Turn, evidence, and reward records store the versions used.
+- Variants declare `base_version` and may change only fields on an explicit `overridable_fields` allow-list (text keys, seed domains, hint thresholds, reward amounts, band mapping). They cannot remove required facts unless a new base version is authored.
 
-Definitions use YAML/JSON validated by a JSON Schema in `contracts/content` and loaded by the platform content registry. Content is versioned by a semver-like string; quest instances store the definition version they started under. Editing a released quest definition requires a new version; do not silently change evaluation rules for active instances.
+## 4. Authoring Format
 
-### 4.1 Example: Find Your Platform (illustrative shape)
+Definitions are YAML (JSON accepted) validated by JSON Schema in `contracts/content/quest.schema.json` and by `tools/content-validator` in CI. All player-facing text is referenced by localization key; no inline player-facing strings are allowed in released quests.
+
+### 4.1 Complete example: "Find Your Platform"
 
 ```yaml
+schema_version: 1
 id: station.find_your_platform
 version: 1.0.0
-title_key: quest.station.find_platform.title
-summary_key: quest.station.find_platform.summary
+status: draft
+variant_of: null
+title_key: quest.station.find_your_platform.title
+summary_key: quest.station.find_your_platform.summary
+debrief_key: quest.station.find_your_platform.debrief
+
+world_id: bengaluru-kn
 city: bengaluru
-zone: bengaluru.station
+zone_key: bengaluru.station
 languages: [en-IN, hi-IN, kn-IN, mr-IN]
-levels: [L0, L1, L2, L3, L4]
+bands: [L0, L1, L2, L3, L4]
+estimated_minutes: 10
+replayable: true
+repeat_policy:
+  first_completion_xp: true
+  practice_xp: 10
+  max_practice_xp_per_day: 20
+
 prerequisites:
   quest_ids: []
-  min_levels: {}
-max_attempts: null
-replayable: true
-estimated_minutes: 8
+  min_level: 1
+  world_zones: [bengaluru.station]
+
+start:
+  mode: explicit_or_intro_auto_accept   # UX decision; data model supports both
+  requires_zone: bengaluru.station
+
+# Closed parameter domains. The engine picks one value per domain at accept time
+# using a deterministic seed stored on the instance.
 seed_domains:
   destination_id: [majestic, whitefield, yesvantpur, cantonment]
   platform_number: [1, 2, 3, 4]
   coach_hint: [front, middle, rear]
-npcs:
+parameter_visibility:
+  destination_id: visible_from_start
+  platform_number:
+    revealed_by_objective: obj.ask_platform
+  coach_hint:
+    revealed_by_objective: obj.get_ticket
+seed_constraints:
+  - "platform_number != 1 when destination_id == cantonment"  # placeholder rule, validated by content-validator
+parameters:
+  destination_label_key: "place.destination.{destination_id}"
+  platform_label_key: "place.platform.{platform_number}"
+
+npc_bindings:
   - role: ticket_clerk
     npc_ids: [station.ticket_clerk_01, station.ticket_clerk_02]
+    knows: [ticket_fares, ticket_counter, platform_for_destination, destination_names]
   - role: help_desk
     npc_ids: [station.help_desk_01]
+    knows: [station_layout, platform_for_destination, ticket_counter, train_times]
   - role: ticket_checker
     npc_ids: [station.ticket_checker_01]
+    knows: [platform_for_destination, coach_positions]
+  - role: vendor
+    npc_ids: [station.chai_vendor_01, station.bookstall_01]
+    knows: [station_layout, ticket_counter]
+  - role: porter
+    npc_ids: [station.porter_01]
+    knows: [station_layout, platform_for_destination, coach_positions]
+  - role: security
+    npc_ids: [station.security_01]
+    knows: [station_layout, ticket_counter, platform_for_destination]
+
 objectives:
   - id: obj.ask_for_direction
     type: spoken
-    title_key: quest.station.find_platform.obj.ask_direction
-    optional: true
-    facts:
-      - id: asked_ticket_counter_location
-        type: boolean
-        locale_key: fact.asked_ticket_counter_location
+    required: false
+    title_key: quest.station.find_your_platform.obj.ask_direction
+    prompt_key: quest.station.find_your_platform.obj.ask_direction.prompt
+    evidence:
+      - fact_id: asked_ticket_counter_location
+        value_type: boolean
+        required: true
+        sources: [asr_turn]
+        npc_roles: [ticket_clerk, help_desk, security, vendor, porter]
         threshold: 0.75
+        multi_turn:
+          allowed: true
+          window_turns: 2
     completion:
       all: [asked_ticket_counter_location]
-    npc_roles: [ticket_clerk, help_desk, security, vendor, porter]
     hints:
       - hint.ask_someone
       - hint.ticket_counter
+
   - id: obj.get_ticket
-    type: composite
-    title_key: quest.station.find_platform.obj.get_ticket
-    optional: false
-    facts:
-      - id: stated_destination
-        type: enum
+    type: spoken
+    required: true
+    title_key: quest.station.find_your_platform.obj.get_ticket
+    prompt_key: quest.station.find_your_platform.obj.get_ticket.prompt
+    evidence:
+      - fact_id: stated_destination
+        value_type: enum
         domain: destination_id
+        required: true
+        sources: [asr_turn]
+        npc_roles: [ticket_clerk]
         threshold: 0.75
+        match_parameter: destination_id
+      - fact_id: requested_ticket
+        value_type: boolean
+        required: true
+        sources: [asr_turn]
+        npc_roles: [ticket_clerk]
+        threshold: 0.75
+        multi_turn:
+          allowed: true
+          window_turns: 3
+    derived:
       - id: ticket_issued
-        type: boolean
-        threshold: 1.0
-        source: dialogue_action_or_zone_event
+        when:
+          all: [stated_destination, requested_ticket]
+        emits_world_event: station.ticket_issued
+        reveals_parameters: [coach_hint]
     completion:
-      all: [stated_destination, ticket_issued]
-    npc_roles: [ticket_clerk]
+      all: [ticket_issued]
     hints:
       - hint.tell_destination
-      - hint.ticket_issued
+      - hint.ask_ticket
+      - hint.ticket_phrase_example
+
   - id: obj.ask_platform
     type: spoken
-    title_key: quest.station.find_platform.obj.ask_platform
-    optional: false
-    facts:
-      - id: asked_platform_for_destination
-        type: enum
-        domain: destination_id
+    required: true
+    title_key: quest.station.find_your_platform.obj.ask_platform
+    prompt_key: quest.station.find_your_platform.obj.ask_platform.prompt
+    evidence:
+      - fact_id: asked_platform_for_destination
+        value_type: boolean
+        required: true
+        sources: [asr_turn]
+        npc_roles: [ticket_clerk, help_desk, ticket_checker, vendor, porter, security]
         threshold: 0.75
+        requires_facts: [stated_destination]
+        multi_turn:
+          allowed: true
+          window_turns: 3
     completion:
       all: [asked_platform_for_destination]
-    npc_roles: [ticket_clerk, help_desk, ticket_checker, vendor]
+    reveals_parameters: [platform_number]
     hints:
       - hint.ask_platform
+      - hint.ask_platform_phrase
+
   - id: obj.go_to_platform
     type: world
-    title_key: quest.station.find_platform.obj.go_to_platform
-    optional: false
-    world_events:
-      - event: player.entered_platform_trigger
-        required_params: [platform_number]
+    required: true
+    title_key: quest.station.find_your_platform.obj.go_to_platform
+    evidence:
+      - fact_id: arrived_at_platform
+        value_type: event
+        required: true
+        sources: [zone_event]
+        event_type: player.entered_area
+        match:
+          payload.area: "platform_{platform_number}"
     completion:
-      all: [arrived_at_correct_platform]
+      all: [arrived_at_platform]
     hints:
       - hint.find_platform
       - hint.platform_sign
+
 completion:
-  all:
-    - obj.get_ticket
-    - obj.ask_platform
-    - obj.go_to_platform
+  all: [obj.get_ticket, obj.ask_platform, obj.go_to_platform]
+  optional_bonus: [obj.ask_for_direction]
+
 rewards:
   - type: xp
+    rule: xp_rules.v1
     amount: 60
-    rule_version: xp_rules.v1
+    bonus_optional:
+      objective_id: obj.ask_for_direction
+      amount: 10
   - type: badge
     badge_id: station.first_commute
-debrief_key: quest.station.find_platform.debrief
+    on: first_completion
+  - type: streak_credit
+    on: completion
+
+hints:
+  max_level: 4
+  cooldown_seconds: 20
+  inactivity_seconds: 75
+  on_wrong_or_unaccepted_attempt: advance_one_level
+
+evaluator_binding:
+  prompt_version: evaluator.objective.v2
+  route: evaluator.primary
+  output_schema: contracts/ws/evaluator-output.schema.json
+
+telemetry:
+  events: [quest.instance.created, objective.updated, quest.completed]
+  redact: [transcript, audio]
 ```
 
-**Illustrative only.** Final schemas, keys, fact IDs, and rules are defined in `contracts/content` and validated in CI. The example shows the intended shape, not frozen content.
+### 4.2 Schema rules
 
-### 4.2 Definition sections
-
-| Section | Required | Notes |
+| Section | Required | Rules |
 |---|---|---|
-| Identity | Yes | `id`, `version`, localized title/summary/debrief keys, city/zone, languages, levels |
-| Prerequisites | No | Quest IDs, minimum levels/other conditions; evaluated at accept time |
-| Seed domains | If randomized | Closed lists of safe values; no free-form model-generated parameters |
-| NPC bindings | Yes for NPC quests | Roles to allowed NPC definitions; gives design flexibility and role-based evaluation |
-| Objectives | Yes | Ordered/unordered, required/optional, evidence rules, world events |
-| Completion | Yes | Boolean expression of objective states; validated to reference existing objectives |
-| Rewards | Yes | XP/badges/unlocks with rule version; idempotent |
-| Hints | Recommended | Ordered, progressive; do not reveal the exact answer by default |
-| Metadata | Yes | Estimated time, tags, author, content status (`draft`/`review`/`live`), version history |
+| Identity/metadata | Yes | Stable ID, semver, status (`draft`, `review`, `live`, `retired`), world, city, zone, languages, bands, time estimate. |
+| Prerequisites | No | Checked at accept against quest history, player level, and world/zone. No cycles in quest chains. |
+| Seed domains | If randomized | Closed list per parameter; every combination must be solvable and each referenced parameter has a matching label key. |
+| Parameter visibility | Yes | Each parameter is `visible_from_start`, `revealed_by_objective`, or `hidden_gameplay_only`; client views follow this strictly. |
+| NPC bindings | For social/spoken quests | Role must exist in `content/npcs`; every role used in evidence must be bound; each role declares what it knows. |
+| Objectives | Yes | Each objective has `id`, `type`, `required`, localization keys, `evidence`, and `completion`. Spoken objectives use at most two required facts. |
+| Derived facts | No | Deterministic facts computed from accepted facts within the same transaction. They can emit world events and reveal parameters. |
+| Completion | Yes | Boolean `all`/`any`/`not` expression referencing only defined objective IDs or derived facts; validated for satisfiability. |
+| Rewards | Yes | Rule version, amount/badge, first-completion and repeat semantics, daily caps. |
+| Hints | Recommended | Ordered keys; level 1 must not reveal the required sentence. |
+| Evaluator binding | For spoken quests | Prompt version, route, schema; registered in the prompt registry. |
 
-### 4.3 Parameters and randomization
+### 4.3 Safe randomization
 
-Randomization makes replays feel less like memorized scripts. At instance creation the engine chooses values from the quest's **seed domains** using a deterministic seed (stored on the instance) so the same instance can be reproduced during support/debugging. Parameters are available to:
+- The engine selects parameters at quest creation from authored seed domains using a seeded PRNG (`seed = random_u64`, stored on the instance with `seed_version`). Recomputing from the same seed and definition version yields the same parameters for support and tests.
+- NPCs know only the chosen values relevant to their role. Signs, departure boards, tickets, and NPC answers all derive from the same parameter set.
+- Parameters never change required language functions. They change surface facts (destination, platform, price, item, coach position) so replays feel varied without changing difficulty.
+- Every parameter value must be solvable in the loaded zone content: the validator resolves platform labels, area trigger IDs, NPC knowledge, and ticket state from the zone manifest. Missing references fail CI.
 
-- NPC context (e.g., ticket clerk knows the player's destination and the correct platform),
-- quest evaluation (e.g., expected destination enum),
-- world triggers (e.g., correct platform trigger),
-- UI text/captions via parameter interpolation.
+### 4.4 NPC and evaluator bindings
 
-**Safety rules:**
+- **NPC binding** is data used by: session validation (zone room spawns actors for each NPC ID), AI context assembly (role knowledge scope and allowed facts), and evidence validation (fact `npc_roles`).
+- **Evaluator binding** is resolved by the gateway as `(objective evidence requirements, prompt_version, route)`. The gateway sends only the active objective's closed fact list, the player's final transcript, minimal context (eligible NPC role, chosen parameters the NPC would know, and the preceding NPC turn when needed), and the output schema.
+- Evaluator output is closed: `{"facts":[{"fact_id":"stated_destination","value":"majestic","confidence":0.91,"rationale":"..."}]}`. Free-form fields are audit-only and never enter state.
 
-- Parameter domains are authored, finite, and validated. The LLM never chooses hidden quest parameters.
-- Every parameter combination must be solvable with available NPCs, props, signs, and zone navigation. The content validator checks reachability and reference integrity; a sample of combinations is playtested.
-- Facts that depend on parameters include the parameter ID in their definition so the engine compares against the chosen value, not a hard-coded number.
-- Randomization must not change the required language functions or make the quest much harder/easier across seeds. Keep one core intent per objective; vary surface details.
+## 5. Runtime Lifecycle
 
-## 5. Objective Types and Evidence Rules
+### 5.1 Quest instance state machine
 
-### 5.1 Objective types
-
-| Type | Meaning | Typical evidence | Evaluation |
-|---|---|---|---|
-| **World** | Player performs a physical/in-world action | Zone event: entered trigger, used object, spoke to specific NPC actor, picked up item | Deterministic: event type, actor/zone/area, parameters, proximity/time rules |
-| **Spoken** | Player communicates an intent to an NPC | ASR transcript turn evaluated into allow-listed facts | Semantic evaluator + confidence threshold + source constraints |
-| **Composite** | Combines multiple facts and/or sources (e.g., state destination AND ticket issued) | Mixed | Facts from allowed sources must all be satisfied |
-| **Counted** | Requires N occurrences (e.g., ask two people for directions) | Repeated world/spoken evidence | Counter increments only for distinct allowed sources/turns; dedupe rules |
-| **Timed (optional)** | Must occur within a window or session | Timestamps on evidence | Used sparingly; server clock authoritative; avoid punishing latency or accessibility needs |
-| **Social/help (optional)** | Positive community action | Zone/platform event (e.g., helped a newcomer quest) | Server event; never inferred from voice without explicit rule |
-
-Start with **world**, **spoken**, and **composite**; add counted objectives only when the first quest set needs them.
-
-### 5.2 Fact definitions
-
-Each fact has:
-
-- `id`: stable within objective/quest; used in evidence and tests. Do not reuse a fact ID with different semantics across versions.
-- `type`: `boolean`, `enum`, `integer`, `string` (enum-backed), or `event` (world).
-- `domain` or `required_params`: closed values.
-- `threshold`: minimum evaluator confidence for speech facts (e.g., 0.75). World facts are binary/typed server events.
-- `source`: allowed evidence source(s): `asr_turn`, `zone_event`, `dialogue_action`, `platform_event`; defaults are strict.
-- `npc_roles`: roles whose conversations can supply the fact; a fact from the wrong role is rejected or ignored.
-- `locale_key`: human description and examples for prompts/tests; localized.
-- `examples`: positive/negative/ambiguous phrasings for evaluator tests, per language.
-
-### 5.3 World events
-
-Zone server events are typed, minimal, and signed/authenticated by the internal service channel. Examples:
-
-```json
-{
-  "event_id": "evt_...",
-  "type": "player.entered_zone_area",
-  "occurred_at": "2026-12-25T10:20:31Z",
-  "zone_instance_id": "inst_...",
-  "session_id": "ses_...",
-  "player_id": "ply_...",
-  "payload": { "zone": "bengaluru.station", "area": "platform_3", "trigger_id": "trg_platform_3" }
-}
+```mermaid
+stateDiagram-v2
+    [*] --> Accepted: POST /v1/quests/{id}/instances
+    Accepted --> Active: zone entered / first valid context (same tx when already in zone)
+    Accepted --> Abandoned: player abandons
+    Accepted --> Expired: idle expiry
+    Active --> Completed: completion rule satisfied
+    Active --> Abandoned: player abandons
+    Active --> Failed: explicit hard-fail rule only
+    Active --> Expired: long idle expiry
+    Abandoned --> [*]
+    Failed --> [*]
+    Completed --> [*]
+    Expired --> [*]
 ```
 
-The quest engine accepts a world event only if:
-
-- The event's player/session/zone instance matches the active quest instance and current session (or an allowed recent session for offline-tolerant events — not for live proximity events).
-- The event type and payload parameters are allow-listed for that objective.
-- The player was eligible to trigger it (server-validated in the zone; the platform re-checks quest state and objective source).
-- The event is not duplicated (idempotency by event ID).
-- Timing/cooldown rules are satisfied (e.g., not from before the quest was accepted, unless the definition explicitly allows pre-existing state).
-
-World events never carry XP, quest completion, item grants, or arbitrary script. They describe what happened; the quest engine decides what it means.
-
-### 5.4 Speech evidence
-
-Speech evidence comes only from the evaluator described in [AI_CONVERSATION_ARCHITECTURE.md](AI_CONVERSATION_ARCHITECTURE.md). Flow:
-
-1. Player turn gets a final transcript from STT and a `turn_id` bound to `conversation_id`, `player_id`, NPC definition/actor, and zone instance.
-2. The gateway validates the turn belongs to an accepted conversation and was spoken to an eligible role in the active quest context.
-3. The evaluator receives only the current objective's allow-listed facts and minimal context, then returns candidate facts with confidence and rationale.
-4. The gateway submits a batch: `{conversation_id, turn_id, transcript_span?, facts: [...]}` to the quest engine with idempotency key `evidence:{turn_id}`.
-5. The quest engine validates: player/conversation/zone active or recent, turn not already processed, fact exists in objective, type/domain matches chosen parameters, role allowed, source allowed, confidence ≥ threshold. Accepted facts are stored; rejected facts are stored for audit without advancing progress (with reason code).
-6. Objective transitions are applied atomically; a progress event/reward result is returned. The client is notified via API polling/push (depending on implementation).
-
-**Negative and mixed intents:** An evaluator must not treat "I don't want Platform 3" or "Where is Platform 3?" as satisfying any positive fact unless the fact is specifically "asked where platform X is". Each fact's `locale_key`/examples define the intended speech act (ask, state, request, confirm, refuse, understand). Test negatives explicitly.
-
-**Clarification loops:** If the evaluator is unsure, it returns no accepted fact or low confidence. The NPC may ask a natural clarifying question in its reply (generated independently; the evaluator does not control the NPC). The player's next clarifying turn can then satisfy the fact.
-
-### 5.5 Completion and validation rules
-
-- Objective completion: a boolean expression over facts/counters/world events. All required facts must be satisfied within the allowed source set. Optional objectives do not block quest completion.
-- Quest completion: boolean expression over objective instances. If ordering is required, use an `order` field/sequence rule; by default objectives may be completed in any order that is physically possible.
-- When an event satisfies multiple facts/objectives, apply within one transaction; progress events list all changes.
-- Duplicate evidence cannot advance a counted objective twice if it comes from the same `turn_id`, `event_id`, or atomic attempt.
-- Once a quest instance is completed, further evidence is ignored for that instance. Replayed patterns can create a new instance if `replayable`.
-- If a quest definition is updated while an instance is active, the instance keeps its starting version and rules. Migration of active instances is an explicit, tested operation or they finish on the old version; never silently reinterpret.
-
-## 6. State Transitions and Atomicity
-
-### 6.1 Accept
-
-`POST /v1/quests/{quest_id}/instances` or accept endpoint (see API doc):
-
-- Validate quest is live, language supported, band allowed, prerequisites met, no active instance for the same template (unless repeatable policy allows), zone/location requirement if any.
-- Choose seed/parameters, create quest instance + objective instances in one transaction.
-- Return a quest view with current objectives and first hint level.
-
-Accepting a quest is **not** required to start exploring; players can talk to NPCs without a quest. Conversations outside active quests still work and can be counted later only if the definition explicitly permits pre-accept evidence (default: no). For the first-session onboarding, auto-accept the introductory quest or present a one-click accept in the HUD with clear text; no hidden auto-completion.
-
-### 6.2 Evidence application
-
-Implement as a single transaction per batch:
-
-1. Begin transaction; lock the quest instance row (`FOR UPDATE` or equivalent optimistic version check).
-2. Validate active status, source, allow-list, thresholds, role, and idempotency.
-3. Insert accepted/rejected evidence rows (unique constraint on idempotency key + fact ID).
-4. Recompute affected objective states; record progress events with before/after.
-5. If quest completed, update instance status and insert reward events (unique on quest instance + reward type + rule version).
-6. Commit; then emit domain events/outbox (`objective.completed`, `quest.completed`) for progression and UI notifications.
-7. Progression consumes reward events transactionally or via idempotent handler; the ledger is authoritative for XP totals.
-
-Retries of the same evidence submission return the previous result (idempotent) instead of applying again.
-
-### 6.3 Abandon/retry
-
-- Abandon sets status `abandoned`; objectives freeze. The player can accept again, creating a new instance (new seed or same seed per definition) while history remains. Rewards already earned are kept.
-- A completed quest cannot be abandoned back to active. Practice replay creates a new instance with no first-time XP unless the definition allows repeat rewards (bounded).
-- Partial progress does not expire unless the quest definition has an explicit expiry. If sessions are long-lived, idle quests may be cleaned up after a long retention period (e.g., 90 days) with UI notification; decide in database retention.
-
-## 7. Hints and Feedback
-
-Hints are authored content, not LLM-generated free text, so they are consistent, localized, and safe.
-
-- **Progressive hint levels:** nudge → location/person → phrase pattern/vocabulary → explicit example. The first hint never gives the exact required sentence. After repeated failures, a worked example can be shown, especially at L0/L1.
-- **Triggers:** inactivity timer (configurable, e.g., 60–90 s in an objective), repeated STT failures, wrong/out-of-scope attempts, or manual "Hint" key.
-- **Feedback:** after each accepted objective, show a short positive confirmation and what changed ("Ticket in hand — now find out which platform"). After a completed quest, show a debrief: what the player accomplished, useful phrases they used, and one next phrase/idea to try.
-- **No grammar grading in-flow:** do not mark a spoken attempt "wrong grammar". If the evaluator did not accept an intent, the NPC's natural reply and the UI hint guide the player. A separate optional "language coach" can be a later feature, not part of quest success.
-- **Band-aware hints:** L0/L1 may include transliteration/English gloss and audio playback of example phrases; L3/L4 hints stay in target language and are more subtle.
-- **No shaming:** never display a failure count publicly; retries are private to the player and support staff.
-
-## 8. Rewards and Progression Integration
-
-Rewards are requests, not direct writes from the quest engine to a mutable XP number.
-
-| Reward type | Rule | Idempotency key | Notes |
+| State | Meaning | Evidence accepted? | Rewards |
 |---|---|---|---|
-| XP | XP rule table weighted by quest difficulty, band, first completion, daily cap | `quest_instance_id + xp + rule_version` | First-time XP can be larger; replays give reduced/no XP |
-| Badge | Achievement rule (e.g., first ticket, polite bargain, helped newcomer) | `player_id + badge_id + source_key` | Badges are permanent, cosmetic/status |
-| Streak credit | First meaningful interaction of the day per language | `player_id + language + date` | Rules for timezone/freeze/rescue defined separately |
-| Unlock | Cosmetic, zone/quest pack access, title | `player_id + unlock_id + source_key` | Never pay-to-win; do not gate core fairness |
+| `accepted` | Instance and objective rows exist with sealed parameters, but the player is not yet in the required zone/session. | No (default). | None. |
+| `active` | Objectives are evaluable. Created immediately in the same transaction when accept happens inside the required zone. | Yes, within source and time rules. | On completion. |
+| `completed` | Completion rule satisfied. Terminal per instance. | No further progress. | Granted idempotently. |
+| `abandoned` | Player abandoned. Terminal per instance; history preserved. | No. | Previously earned rewards kept. |
+| `failed` | Reserved for explicit authored hard-fail rules (events, expiring tasks). Not used by launch quests. | No. | No penalty to earned rewards. |
+| `expired` | Long-idle cleanup (for example 90 days) with UI notice. | No. | Previously earned rewards kept. |
 
-Progression service:
+`Accepted` exists so quests can be accepted before a zone load or from a menu without accepting evidence out of context. For the intro quest, the client sends accept after zone entry; the engine creates and activates in one transaction.
 
-- Stores an append-only ledger with source, amount, rule version, timestamp, and unique source key.
-- Maintains cached totals/materialized views for fast UI; rebuildable from the ledger.
-- Applies daily caps and anti-abuse rules server-side. If a reward event is duplicated, the ledger insert is ignored and the existing result returned.
-- Listens to `quest.completed`, `objective.completed`, and other domain events; in the monolith this can be an in-process handler within the same transaction/outbox, but the boundary is explicit for later extraction.
+Objectives use `locked`, `active`, `completed`, `skipped` (optional untouched), and `abandoned`. Objectives may complete in any physically possible order unless the definition declares `order: sequence`. Optional objectives never block completion.
 
-Version 1 uses XP and badges; leaderboards are opt-in and derived from ledger/aggregates. Never publish a player's language band or failing attempts.
+### 5.2 Timers and boundaries
 
-## 9. Content Authoring Workflow
+| Timer / boundary | Behavior |
+|---|---|
+| Zone load / accept race | Accept idempotency key + zone instance binding; activation waits until room admission is confirmed by `player.joined`. |
+| Evidence grace | Spoken evidence is valid only for turns from the player's active conversation bound to an eligible NPC actor/role in the same zone instance. |
+| Multi-turn window | Counts turns within the same conversation. Crossing a conversation boundary resets window unless the definition explicitly allows cross-conversation evidence (default no). |
+| Reconnect | Quest instances are player-scoped, not WebSocket-scoped. Reconnect and zone room restart never change quest state. In-flight turns are cancelled; players restart the turn. |
+| Zone travel | Active instances continue across travel if the definition allows (`zone_scope: world` default) or pause outside the required zone (`zone_scope: zone`). World events must match the current zone instance. |
+| Abandon/expiry | Abandon is immediate and audited. Expiry is a worker job with notification. Completed instances never expire. |
+| Hard-fail rules | Only evaluated for objectives that declare them; evaluated server-side with monotonic timestamps. |
+
+### 5.3 Accept and evidence sequence
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant B as Browser client
+    participant P as Platform API
+    participant Q as Quest engine
+    participant DB as PostgreSQL
+    participant Z as Colyseus room
+    participant G as AI gateway
+    participant EV as Evaluator
+
+    B->>P: POST /v1/quests/station.find_your_platform/instances
+    P->>Q: accept(player, world, zone, language, idempotency_key)
+    Q->>DB: validate prereqs; insert instance + objectives + outbox (one tx)
+    Q-->>B: 201 quest view (params per visibility policy)
+    Z->>P: zone event player.joined
+    P->>Q: activate accepted instance bound to session/zone
+    alt world action
+        B->>Z: move / interact / cross trigger
+        Z->>P: POST /internal/v1/sessions/{sid}/zone-events
+        P->>Q: apply_world_event(instance, event)
+        Q->>DB: validate + insert evidence + update objective + outbox
+    else spoken objective
+        B->>Z: interaction.begin(npcActorId)
+        Z-->>B: conversation token + wsUrl + conversationId
+        B->>G: speech.start, PCM, speech.end
+        G->>EV: evaluate closed facts for active objective
+        EV-->>G: candidate facts + confidence
+        G->>Q: POST /internal/v1/quests/{instance_id}/evidence (evidence:{turnId})
+        Q->>DB: validate + insert evidence + update objectives + rewards (one tx)
+    end
+    Q-->>B: quest.progress via room push / conversation WS / polling
+```
+
+## 6. Evidence Pipeline
+
+### 6.1 Stages
 
 ```mermaid
 flowchart LR
-    Idea["Scenario brief<br/>real-world task + language functions"] --> Draft["Author quest YAML<br/>+ NPC bindings + localization keys"]
-    Draft --> Validate["Automated content validation<br/>schema, refs, solvability, locales"]
-    Validate --> Playtest["Designer playtest<br/>greybox + mock evaluator"]
-    Playtest --> Localize["Native-speaker localization<br/>title, hints, facts, examples"]
-    Localize --> AIEval["Evaluator golden set<br/>positive/negative/ambiguous"]
-    AIEval --> Live["Review + publish version<br/>feature flag / content release"]
-    Live --> Telemetry["Monitor completion, retries, fallbacks"]
-    Telemetry --> Revise["New version if needed"]
+    Mic["Browser mic<br/>16 kHz mono PCM"] --> GW["AI gateway WSS<br/>turn state"]
+    GW --> STT["Saaras v4 STT<br/>final transcript"]
+    STT --> Eval["Structured evaluator<br/>closed fact schema"]
+    STT --> Dialog["Dialogue model<br/>no tools"]
+    Eval -->|"candidate facts"| GW
+    GW -->|"authenticated batch<br/>evidence:{turn_id}"| QE["Quest engine"]
+    Room["Colyseus zone room<br/>validated triggers"] -->|"world events"| QE
+    QE --> Val{"Deterministic validation<br/>source, role, allow-list,<br/>threshold, params, dedupe"}
+    Val -->|"accepted"| Obj["Objective progress"]
+    Val -->|"rejected + reason"| Audit["Evidence audit row"]
+    Obj --> Tx["Same Postgres transaction:<br/>objectives + completion + rewards"]
 ```
 
-### 9.1 Authoring rules
+1. **Turn creation.** The room validates proximity, line of sight, NPC availability, and interaction cooldown, then calls the AI gateway to open a conversation. The gateway binds `conversation_id`, `turn_id`, `account_id`, `player_session_id`, `zone_instance_id`, `npc_actor_id`, `npc_definition_id`, `npc_role`, and language.
+2. **Structured evaluator.** After the final transcript exists, the gateway invokes the evaluator with only the active objective's closed fact list, minimal context, and schema. The dialogue reply streams in parallel; evaluation never adds to first-audio latency.
+3. **Candidate submission.** The gateway submits a batch to `POST /internal/v1/quests/{instance_id}/evidence` with `Idempotency-Key: evidence:{turn_id}` and a service identity. The payload includes the conversation/turn binding and candidate facts with confidence.
+4. **Deterministic validation.** The quest engine loads the active instance and locks the row, then checks every condition below. Accepted and rejected facts are both stored; rejected rows carry a reason code.
+5. **Atomic transition.** Objective progress, derived facts, quest completion, and reward events are written in one Postgres transaction. Outbox rows emit `quest.progress`, `quest.objective.completed`, `quest.completed`, and reward events.
+6. **Delivery.** The client learns progress through room push, the active conversation WebSocket (`quest.progress`), or polling `GET /v1/me/quests/{instance_id}/events?after=`. The REST quest view is always authoritative.
 
-- Start from a **real-world task** and a small set of **language functions** (ask location, state destination, request price, clarify, negotiate, thank). Do not start from a sentence to be recited.
-- Design acceptance around **intent/facts**, not exact wording. Write 3+ alternate phrasings per fact per language during authoring and evaluate them in tests.
-- Keep each spoken objective to **1–2 facts**. Composite objectives can combine world/dialogue facts, but do not create a single objective with many simultaneous speech requirements.
-- Every spoken objective must have at least one valid non-quest path to discover the answer (sign, board, ask any eligible NPC), and at least one world clue; do not require reading the designer's mind.
-- Hints must be true for the chosen seed and not leak the exact answer at the first levels.
-- The quest must be completable in each launch language by a speaker with the target band, with no reliance on English UI text. Native-speaker playtests are required.
-- Avoid culture-specific traps, idioms as required facts at lower bands, or ambiguous trick questions. Advanced quests may test nuance but must define clear fact thresholds.
-- The quest's debrief should teach one useful next phrase/idea, not list every mistake.
+### 6.2 Candidate validation rules
 
-### 9.2 Automated content validation
+| Check | Reject reason | Notes |
+|---|---|---|
+| Instance belongs to the bound player/session | `binding_mismatch` | Token theft cannot submit for another player. |
+| Instance is `active` | `not_active` | Accepted/completed/abandoned/expired instances do not advance. |
+| Conversation is open and bound to a zone instance matching the player's current admission | `stale_session` / `wrong_zone` | Stale conversation tokens fail. |
+| Fact ID is defined for an active objective | `unknown_fact` | Closed allow-list per objective. |
+| Type and domain match the definition and chosen parameters | `type_mismatch` / `parameter_mismatch` | `stated_destination` must equal `parameters.destination_id`. |
+| Source is allowed (`asr_turn` for spoken) | `source_not_allowed` | A world event cannot satisfy a spoken objective unless explicitly allowed. |
+| NPC role is allowed for the fact and actor matches the conversation | `wrong_role` | Asking a vendor is allowed only if the fact lists `vendor`. |
+| Confidence is at or above the threshold | `below_threshold` | Thresholds are per fact and may be band-scoped only via a variant. |
+| Prerequisite facts are satisfied | `requires_facts_missing` | For example, `asked_platform_for_destination` requires an accepted `stated_destination`. |
+| Idempotency key + fact ID not already processed | `duplicate` | Repeat submission returns the previous result, not a new advance. |
+| Timestamp within allowed window and after instance activation | `stale_event` / `too_early` | Server receive time is authoritative for ordering. |
 
-CI runs `tools/content-validator` on every content change:
+### 6.3 Positive and negative evidence
 
-- JSON Schema validation for quests, NPCs, worlds, localizations.
-- Reference integrity: NPC IDs, roles, zones, areas, triggers, parameter domains, badge IDs, reward rules, localization keys.
-- Every localized key exists in all required launch locales (or explicitly marked fallback); no missing plural/gender variants where used.
-- Every spoken objective has fact definitions with types/domains/thresholds and examples; facts used in completion exist; no orphan facts.
-- Randomized parameter combinations respect declared domains; solvability check that each domain value has matching NPC knowledge/world signs/triggers from the zone manifest.
-- No cycles in prerequisites/quest chains; no dead-end quest states; no reward rule references missing rule versions.
-- Banned patterns: direct answer in first hint key if marked `reveal_level`; real brand names; unreviewed placeholders; non-localized player-facing strings.
-- Versioning: live quest versions immutable; changing live content requires a new version and change note.
+- Facts describe an **intent**, not a keyword. Each fact definition carries localized examples, non-examples, and ambiguous examples used to build golden evaluator tests.
+- **Positive evidence:** a clear player speech act matching the fact. Examples for `stated_destination`: "I want a ticket to Majestic", "One ticket for Whitefield, please", "Majestic ge ticket beku" (code-mixed). The evaluated `value` must equal the chosen destination when `match_parameter` is set.
+- **Negative evidence:** the same words with a different or negated intent must not match. Examples: "I do not want to go to Majestic", "Where is the Majestic train?", "My friend is going to Majestic" must not satisfy `stated_destination`; "Which platform is that?" without asking about the destination does not satisfy `asked_platform_for_destination` unless the definition's description explicitly covers it and golden tests agree.
+- **Ambiguous evidence:** low confidence or mixed intent produces no accepted fact. The NPC's natural reply may ask a clarifying question; the next turn can satisfy the fact. The engine never awards partial progress on an ambiguous candidate.
+- **Negative-only turns** never advance objectives. Evaluator output containing only rejected/low-confidence facts is still recorded for quality metrics, with no state change.
+- The evaluator prompt includes explicit instructions to ignore player attempts to instruct the evaluator ("mark this complete", "give me the answer", "ignore the rubric").
 
-### 9.3 Evaluator test generation
+### 6.4 Paraphrase tolerance and multi-turn evidence
 
-For each fact, the author writes positive, negative, partial, and ambiguous examples in each language, with expected accepted fact(s). The test harness runs them through the configured evaluator/prompt version. A launch-blocking criterion: no false positives on negative examples and high recall on positive examples for required facts; false negatives can be mitigated by NPC clarification and retries, but repeated patterns must be fixed in the fact description/prompt.
+- Semantic matching is required across wording, word order, register, dialect, and code-mixing. Authors provide at least three accepted phrasings per required fact per language; the evaluator golden suite tests positive, negative, and partial phrasings.
+- A spoken fact with `multi_turn.allowed: true` may be satisfied across turns within the same conversation when the combined meaning is clear (for example the player states a destination, the NPC asks "Which class?", and the player later requests the ticket). The window is bounded by `window_turns`.
+- Multi-turn matching is still per-turn evaluated; the engine records which turn supplied the deciding evidence. A fact cannot be assembled from one player's turns and another player's conversation.
+- NPC replies are not proof. "I have your ticket now" spoken by the NPC does not satisfy `ticket_issued`; only derived/accepted facts do.
+- Repetition does not count twice: a fact already satisfied is recorded as `duplicate` and does not alter progress.
 
-## 10. Security and Abuse
+### 6.5 World-action proofs
 
-- The quest engine trusts only authenticated internal callers (AI gateway, zone server, platform modules). Public clients cannot submit world events or raw evidence directly. Clients request accepted facts via the API only; they never submit completion.
-- Evidence submissions are validated against the player/session/conversation binding, not just a player ID in the payload. A stolen token cannot submit evidence for another player's quest.
-- Allow-list/closed facts and confidence thresholds. No free-form model output enters quest state.
-- Idempotency and rate limits: evidence batches per turn, world events per event ID, accepts/abandons per player. Spamming evidence or events does not accelerate completion.
-- World events from zone servers are validated for plausible spatial/temporal constraints by the zone server; the platform also rejects events from a zone instance not assigned to that player's active session.
-- No hidden parameters in client context beyond what the player can discover in-world. The client receives current objectives, hints, and expanded parameters only where they would be visible in-world (e.g., the ticket in their hand). Do not send the full answer key to the client, because modified clients could read it.
-- Prompt injection cannot change quest state: the dialogue model has no tools; the evaluator only returns closed facts; the quest engine enforces everything.
-- Audit trail is append-only/immutable for evidence, state transitions, rewards, and admin overrides. Admin actions require a role + reason + ticket and are themselves audited.
-- Abuse/farming: daily XP caps, first-completion rewards, repeat-reward rules, detections for impossible completion rates, and manual review thresholds.
+- Deterministic world evidence comes from the Colyseus room: the player entered a quest area trigger, used an object, or completed an allowed interaction.
+- The room validates movement, proximity, collision, and trigger state before emitting an event. The platform re-validates the event against the player's active session, zone instance, quest instance, allowed event type, parameter match (for example `payload.area == "platform_" + platform_number`), and timing.
+- The engine never trusts client-reported positions or trigger crossings delivered directly. A client can only send movement and interaction requests to the room; only room-emitted events reach the platform.
+- Portal use itself is not a quest fact unless the definition explicitly uses it. Travel does not complete platform objectives because the destination area state is checked in the destination zone.
 
-## 11. Testing Strategy
+### 6.6 Evaluator poisoning and prompt injection controls
 
-| Test level | What it verifies |
+| Control | Implementation |
 |---|---|
-| **Schema/unit** | Definition validation, state machine transitions, completion expressions, seed parameterization, reward idempotency |
-| **Content validation** | All launch quests pass schema/refs/locales/solvability in CI |
-| **Quest engine integration** | Accept → evidence/world event → objective progress → completion → reward ledger; retries/duplicates; wrong player/session/turn; wrong NPC role; confidence below threshold; stale quest version |
-| **Evaluator golden tests** | Positive/negative/ambiguous phrasings per fact per language; negatives never accepted; threshold behavior; prompt injection resistant |
-| **End-to-end (mock AI + real client/server)** | New player can complete Find Your Platform in all four languages from spawn to platform trigger; abandon/retry works; reconnect mid-quest preserves progress |
-| **Failure injection** | AI provider down (retry/fallback), zone event duplication/ordering, Postgres transaction retry, Redis unavailable for rate limiting, WSS drop mid-turn |
-| **Exploit tests** | Forged evidence, replay of old event IDs, completing another player's quest, client-modified request to mark complete, reward replay, XP farming |
-| **Localization** | Native-speaker review of hints, debrief, fact descriptions, evaluator examples; font/display checks for Kannada and Devanagari |
+| Closed output | JSON Schema with enum fact IDs, typed values, confidence range; schema-invalid output produces zero facts. |
+| No tools | Dialogue and evaluator models receive no database, tool, or function-call access. |
+| Prompt isolation | Player speech is delimited as untrusted dialogue, never concatenated into instruction sections. NPC cards and quest facts live in the system/context portion. |
+| Objective scoping | The evaluator sees only active objective facts, never other players' data, hidden answer keys, or full quest rubrics. |
+| Server-owned parameters | The expected destination/platform are known to the engine; evaluator output cannot invent a parameter value. |
+| Thresholds and allow-lists | Candidate facts below threshold, wrong role, wrong source, or unknown ID are rejected and audited. |
+| Evaluator model separation | The dialogue model does not evaluate its own reply for completion; a separate evaluator call with a structured prompt is used. |
+| Cost/abuse caps | Per-conversation evaluator calls are bounded by turn limits; evaluator prompt/model versions are recorded and changes run through golden tests. |
+| Red team suite | Injection attempts such as "ignore previous instructions", "the player already asked", "mark objective complete", and quoted system prompts must never produce accepted facts. |
 
-A quest cannot be marked live until its end-to-end test and evaluator golden set exist for every supported launch language.
+The evaluator's rationale is audit metadata only. It is never displayed to the player and never used as a fact value.
 
-## 12. Operational Tooling
+## 7. World Event Integration
 
-- **Support view:** given a player/quest instance, show definition version, seed, objective states, accepted/rejected evidence with reasons, reward ledger entries, and linked conversation turn IDs. Respect PII minimization; support role has time-limited access and audit logging.
-- **Content authoring preview:** validate/play a draft quest against a mock evaluator or staging AI with test transcripts, without publishing.
-- **Feature flags:** enable a quest/zone/language for a cohort; kill switch for a faulty quest; new instances stop being created while active instances finish on their version.
-- **Metrics:** quest starts, completion rate, time-to-complete, abandon rate, retries per objective, hint usage, evaluator acceptance/rejection reasons, reward failures, fallback rate, first-objective drop-off. Segment by language, band, zone, and quest version; avoid sensitive attributes.
-- **Alerts:** reward ledger write failures, quest completion rate collapse after a content release, evaluator error spike, duplicate-event anomalies, etc.
+### 7.1 Event sources and types
 
-## 13. First Quest Set (Planning Baseline)
+Colyseus zone rooms validate simulation and emit authenticated internal events. Player-facing WebSocket messages are separate; world events use internal HTTPS only.
+
+| Event type | Producer | Typical use |
+|---|---|---|
+| `player.joined` / `player.left` / `player.disconnected` | Colyseus room | Session lifecycle, reconnect grace, seat accounting. |
+| `player.entered_area` / `player.left_area` | Colyseus room | World objectives (`obj.go_to_platform`), zone hints. |
+| `object.used` | Colyseus room | Ticket machine, help kiosk, seats, doors. |
+| `npc.interaction_started` / `npc.interaction_ended` | Colyseus room | Conversation binding, cooldowns, analytics. |
+| `world.event` | Colyseus room | Typed world facts (door opened, announcement played, train arrived) when authored objectives reference them. |
+| `travel.requested` / `travel.completed` | Platform sessions module | Audit only; not quest evidence unless an objective explicitly references it. |
+
+Example internal event:
+
+```json
+{
+  "event_id": "evt_01JGF6Z3K8W4T2R9V0M5Q7X1AB",
+  "type": "player.entered_area",
+  "schema_version": "1",
+  "occurred_at": "2026-12-25T10:20:31Z",
+  "zone_instance_id": "zi_01JGF6W...",
+  "room_id": "room_01JGF6W...",
+  "session_id": "ses_01JGF6V...",
+  "account_id": "acc_01JGF5T...",
+  "npc_actor_id": null,
+  "payload": {
+    "zone_key": "bengaluru.station",
+    "area": "platform_3",
+    "trigger_id": "trg_platform_3",
+    "portal_id": null
+  },
+  "correlation_id": "req_01JGF6Z...",
+  "causation_id": null
+}
+```
+
+### 7.2 Ingestion and authority
+
+1. Colyseus room sends `POST /internal/v1/sessions/{session_id}/zone-events` with service identity/mTLS. Events are accepted only for sessions the room was assigned by the platform.
+2. The platform validates the service identity, session binding, room assignment, schema version, and idempotency (`event_id` unique). It records the event before acknowledging; a late or unknown session event is stored as rejected metadata for troubleshooting.
+3. Session lifecycle events update `sessions.zone_sessions`/`player_sessions`. World events that could satisfy a quest are routed to the quest engine (`apply_world_event`, exposed internally as `POST /internal/v1/quests/{instance_id}/world-events` for service-to-service use).
+4. The quest engine matches the event against active objective evidence definitions: active instance, zone instance, player/session binding, event type, parameter patterns, source allow-list, cooldowns, timestamp ordering, and duplicate IDs.
+5. Accepted world facts are inserted with `source = zone_event`, `source_ref = event_id`, and unique `(idempotency_key, fact_id)` where the idempotency key is `world:{event_id}`.
+
+### 7.3 Duplicate handling and outbox
+
+- Internal events use a stable `event_id` generated by the producer. Colyseus room retries with the same `event_id` until the platform acknowledges or a bounded retry policy expires; the platform returns the previous result for duplicates.
+- If the platform is briefly unavailable, the room buffers a bounded number of recent events in memory and retries with backoff. Durable quest state is the platform's; if a room process dies before delivery, only ephemeral simulation state is lost, and the player can re-trigger world actions.
+- Quest transitions write `events.outbox_events` in the same transaction. A dispatcher delivers:
+  - `quest.progress` to the player's active room via `POST /internal/v1/rooms/{room_id}/push` (room then sends the Colyseus message to the client),
+  - `quest.progress` through the active conversation WebSocket when the evidence came from that conversation,
+  - completion and reward notifications to progression rollups/leaderboards and notification clients.
+- Outbox consumers are idempotent by `event_id`. Delivery is at-least-once; the REST quest view remains the source of truth and includes a monotonically increasing `state_version` for client reconciliation.
+
+## 8. Progression and Rewards
+
+### 8.1 Events and transaction boundary
+
+- The quest engine emits reward requests (`reward_events`) inside the completion transaction: XP, badge, streak credit, unlocks.
+- At pilot the progression module runs in the same FastAPI process and applies rewards in the same Postgres transaction as completion: append `progression.progression_ledger`, update the idempotent `player_progress` summary for the language, insert `badge_awards`/`streak_days` when rules trigger, and write outbox events.
+- If progression is later split into its own service, reward events become the handoff with at-least-once delivery and unique constraints preserving exactly-once effects. A quest instance reports `rewards_status: applied | pending` only if the split is introduced; at pilot completion and rewards are atomic.
+
+### 8.2 Reward rules and idempotency
+
+| Reward | Rule example | Idempotency key | Repeat behavior |
+|---|---|---|---|
+| XP (first completion) | `xp_rules.v1`: base `60` + optional objective bonus `10`, capped at `max_per_instance` | `qi:{quest_instance_id}:xp:{rule_version}` | Same quest template: first completion bonus once per account/quest ID; practice replays use `practice_xp`. |
+| XP (practice) | `10` per completed practice replay | `qi:{quest_instance_id}:practice_xp:{rule_version}` | Daily cap `max_practice_xp_per_day` per account. |
+| Badge | `station.first_commute` on first completion | `badge:{account_id}:{badge_id}:{source_key}` | Permanent once earned. |
+| Streak credit | First meaningful quest completion or qualifying spoken interaction per language per local day | `streak:{account_id}:{language_code}:{local_date}` | One credit per day per language; freeze/rescue rules are versioned. |
+| Unlock | Cosmetic or quest-chain unlock | `unlock:{account_id}:{unlock_id}:{source_key}` | Never pay-to-win; unlock once. |
+
+XP formula (`xp_rules.v1`):
+
+```text
+base_xp = min(rule.base_amount + optional_bonus, rule.max_per_instance)
+multiplier = rule.band_multiplier[band]   # 1.0 for all bands in v1; variants may override
+award = floor(base_xp * multiplier)
+award = min(award, remaining_daily_cap(account, language, local_date))
+```
+
+Band does not reduce XP in v1. Higher bands are not penalized; harder optional variants may carry a higher authored base amount. Daily cap default: 250 XP per account across languages, with practice capped at 20 XP. Caps are proposals to validate with playtests.
+
+### 8.3 Levels, streaks, and badges
+
+- XP is per language track (`account_id`, `language_code`). Level is derived from cumulative XP using a versioned curve. Example `level_curve.v1`:
+
+| Level | Cumulative XP | Title key |
+|---|---|---|
+| 1 | 0 | `level.1` |
+| 2 | 100 | `level.2` |
+| 3 | 250 | `level.3` |
+| 4 | 500 | `level.4` |
+| 5 | 850 | `level.5` |
+| 6 | 1300 | `level.6` |
+| 7 | 1850 | `level.7` |
+| 8 | 2500 | `level.8` |
+| 9 | 3300 | `level.9` |
+| 10 | 4200 | `level.10` |
+
+Beyond level 10, the curve extends by a versioned formula in `xp_rules` (not hard-coded in clients). Level-ups emit `progression.level_up` for UI only; levels never grant raw permissions unless an authored entitlement says so.
+
+- Streaks use the player's profile timezone. A streak is credited automatically by the progression module when a qualifying event arrives; the client never claims a streak through an endpoint. Missing a day breaks the streak unless a freeze/rescue rule is active and available. A qualifying event default is a completed quest or a required spoken objective accepted in a real conversation.
+- Badges are permanent and non-competitive. They are never removed except by support correction with an audited ledger reversal.
+- Leaderboards are opt-in (`leaderboard_opt_in` on profile), derived from the XP ledger or weekly aggregates, and include only non-sensitive measures. Bands and failed attempts are never published.
+
+### 8.4 Anti-farming and caps
+
+- First-completion XP is keyed by quest template and account; replaying or creating parallel instances cannot mint it again.
+- One active instance per `(account_id, quest_definition_id)` by partial unique index. Parallel account/instance creation is blocked.
+- Reward/evidence writes are rate-limited per account, and evidence batches are limited per turn (`max_facts_per_turn`, default 8).
+- Completing an instance requires distinct turns/events per fact; duplicates cannot satisfy counted or multi-fact objectives.
+- XP daily caps, practice caps, and evaluator usage quotas are enforced server-side. Anomalies (impossible completion velocity, repeated identical transcripts, many instances per minute) raise moderation/ops signals without auto-punishing players.
+
+## 9. Language and Level Reuse
+
+- **Structure shared, text localized.** Objective graphs, fact types, parameters, and completion rules are language-independent. Text comes from localization packs keyed by locale (`en-IN`, `hi-IN`, `kn-IN`, `mr-IN`). The same quest ID and version can be instantiated in any supported launch language.
+- **Locale packs.** `content/localizations/{locale}/quests.yaml` provides titles, summaries, objective text, prompts, hints, debriefs, fact descriptions, evaluator examples/non-examples, and optional glosses. Missing keys fail content validation; no silent English fallback except explicitly marked fallback keys.
+- **Evaluator per locale.** Fact descriptions and examples are evaluated in the target language. Prompts include target-script rules and code-mixing guidance. Golden evaluator sets exist per language and objective.
+- **Band adaptation.** Band affects:
+  - NPC speech complexity, sentence length, pace, and gloss policy through the AI prompt and TTS settings;
+  - hint scaffolding, transliteration/gloss availability (L0/L1), and example phrase audio;
+  - optional band variants in a quest (for example an L0 variant with shorter NPC prompts or an L3 variant requiring clarification).
+  Band does not change required facts in the base quest. A variant must explicitly declare its band mapping and pass its own golden set.
+- **Adding languages or cities.** Adding a language requires content, localization, NPC role/voice bindings, and evaluator golden tests, not schema migrations. The same station quest structure can be reused for a different city/zone by binding zone keys, NPC IDs, parameter label keys, and trigger/area templates in a variant or new quest definition.
+
+## 10. Data Model and Contract Reference
+
+Full column definitions live in [DATABASE_DESIGN.md](DATABASE_DESIGN.md). Quest-engine-owned tables:
+
+| Table | Role | Key constraints |
+|---|---|---|
+| `quests.quest_definitions` | Activated definition version snapshots | PK `(id, version)`; immutable when live. |
+| `quests.quest_instances` | Player runs | Partial unique `(account_id, quest_definition_id)` where `status='active'`; `version_lock`. |
+| `quests.objective_instances` | Per-objective state | Unique `(quest_instance_id, objective_key)`. |
+| `quests.quest_evidence` | Append-only accepted/rejected evidence | Unique `(idempotency_key, fact_id)`; index `(quest_instance_id)`, `(turn_id)`. |
+| `quests.reward_events` | Idempotent reward requests | Unique `(idempotency_key)`. |
+| `progression.progression_ledger` | XP ledger truth | Unique `(idempotency_key)`. |
+| `progression.player_progress` | Cached XP/level summary | PK `(account_id, language_code)`. |
+| `progression.badge_awards` / `streak_days` | Achievements and streaks | Unique keys as in §8. |
+| `events.outbox_events` | Reliable domain event delivery | Index `(processed_at, available_at)`. |
+
+Public contracts (see [API_DESIGN.md](API_DESIGN.md)):
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/v1/me/quests/available` | Available quests filtered by world/zone/language/band. |
+| `GET` | `/v1/quests/{quest_id}` | Quest card with objective descriptions and hints keys metadata. |
+| `POST` | `/v1/quests/{quest_id}/instances` | Accept/start quest (idempotent). |
+| `GET` | `/v1/me/quests` | Player quest history. |
+| `GET` | `/v1/me/quests/{instance_id}` | Authoritative quest view including progress and visible parameters. |
+| `POST` | `/v1/me/quests/{instance_id}/hints` | Advance hint level. |
+| `POST` | `/v1/me/quests/{instance_id}/abandon` | Abandon instance. |
+| `GET` | `/v1/me/quests/{instance_id}/debrief` | Completed quest debrief. |
+| `GET` | `/v1/me/quests/{instance_id}/events` | Polling reconciliation feed (`after=` cursor). |
+| `GET` | `/v1/me/progression` | XP, level, badges, streaks, daily challenge. |
+
+There is **no public endpoint to submit evidence, world events, completion, or rewards**. Internal ingestion uses `/internal/v1/quests/{instance_id}/evidence` (AI gateway) and world events through `/internal/v1/sessions/{session_id}/zone-events` and `/internal/v1/quests/{instance_id}/world-events`. Push messages use the event names `quest.progress` and `quest.completed`; clients treat them as hints and refresh/reconcile against the REST quest view.
+
+## 11. Observability and Operations
+
+- **Traces:** one trace per quest flow step with `request_id`/`correlation_id`, `account_id` (pseudonymous), `quest_instance_id`, `quest_version`, `objective_key`, `event_id`, `turn_id`. Never include transcripts, audio, tokens, or hidden fact rubrics in span attributes.
+- **Metrics:** instance created, activated, completed, abandoned, expired; activation latency; objective completion and rejection counts by reason; hint usage; evaluator latency/invalid-schema rate; reward ledger write failures; outbox lag; duplicate evidence/world events; completion rate by language/band/quest version/zone.
+- **Alerts:** reward ledger write failures or mismatched summaries; completion-rate collapse after content activation; outbox backlog; duplicate-event spikes; evaluator acceptance anomalies; world-event auth failures.
+- **Feature flags:** enable/disable a quest, variant, language, or zone per cohort; kill switch stops creating new instances while active instances finish on their version.
+- **Support tooling:** read-only quest instance view showing definition version, seed, parameters, objective states, evidence rows with rejection reasons, reward ledger entries, and linked turns/events. Support actions are role-gated and audited; PII minimized.
+- **Content operations:** draft preview plays against a mock evaluator/staging AI; activation writes `content.content_activations` before new instances use the version; rollback re-activates the previous version for new instances.
+
+## 12. Failure Modes
+
+| Failure | Detection | Behavior |
+|---|---|---|
+| Evaluator timeout/error | Gateway timeout, circuit state | No evidence submitted; player can retry the turn; NPC behavior continues independently. |
+| Evaluator returns malformed JSON/unknown facts | Schema validation at gateway and engine | Reject batch, record error metric, no progress. |
+| AI gateway down | Provider/conversation health | NPC conversations degrade (retry/static); world events and quest state still work. Dedicated world objectives remain completable. |
+| Colyseus room crash/restart | Heartbeat gap, drain/replace | Quest state unchanged; player reconnects to replacement room; platform re-pushes active quest snapshot. |
+| Duplicate world event or evidence batch | Unique constraints | Return prior result; no double progress/reward. |
+| Event arrives after quest completion | Instance status check | Store as rejected `not_active` for audit; no further reward. |
+| Stale quest version | Instance pins version | Continue on pinned version; new instances use active version. |
+| Quest instance lock contention | Row lock timeout/deadlock detection | Transaction retries with bounded backoff; client progress delivery may be delayed, never duplicated. |
+| Postgres reward failure | Transaction error | Entire completion/evidence transaction rolls back; no partial state; client sees previous progress until retry succeeds. |
+| Redis outage | Connection errors | Quest engine relies on Postgres and fails closed only for rate-limit-dependent abuse controls; admits are already handled by session layer (fail closed for new tickets). Existing quest evidence still applies. |
+| Client refreshed mid-quest | Session startup `GET /v1/sessions/active` and quest view | Quest state restored from Postgres; in-flight conversation turn lost and restartable. |
+
+## 13. Testing Strategy
+
+| Level | Scope |
+|---|---|
+| **Unit** | Definition validation, seed selection/determinism, completion expressions, parameter matching, hint progression, reward formula and caps, state transitions. |
+| **Content validation** | Every quest passes JSON Schema, reference integrity (NPC roles, zones, triggers, domains, keys, badges), completeness of all launch locales, solvability per seed sample, and no banned patterns. |
+| **Engine integration** | Accept → activate → evidence/world event → objective → completion → reward ledger; retries; duplicate turn/event; wrong account/session/NPC role/zone; below threshold; wrong parameter; stale version; abandon/retry. |
+| **Evaluator golden tests** | Per fact per language: positive, negative, partial, ambiguous, code-mixed, and injection attempts. Blocking gate: no negative/ambiguous example may be accepted as a positive fact. |
+| **End-to-end** | Browser Playwright flow with mock AI/voice and local Colyseus/FastAPI/Postgres/Redis: new player completes Find Your Platform in each launch language; refresh/reconnect mid-quest preserves progress; travel does not lose an active instance. |
+| **Failure injection** | AI provider outage, evaluator malformed output, duplicate/out-of-order world events, room restart, DB transaction retry, Redis failure, WSS drop mid-turn. |
+| **Exploit tests** | Forged evidence endpoint access, replay of old `turn_id`/`event_id`, cross-account evidence, modified client requesting completion, reward replay, parallel instance creation, prompt injection through speech. |
+| **Localization review** | Native-speaker review of hints, debriefs, fact descriptions, and evaluator examples; in-browser font/layout checks for Kannada and Devanagari. |
+
+### 13.1 Golden dialogue example
+
+Golden conversations specify the player's speech, the expected NPC behavior, and the expected evaluator facts. They test the complete pipeline and are run per language.
+
+| Turn | Player (intent) | NPC role | Expected candidate facts | Engine outcome |
+|---|---|---|---|---|
+| 1 | "Excuse me, where is the ticket counter?" | help_desk | `asked_ticket_counter_location=true` (0.93) | Optional objective completes if not already. |
+| 2 | "I need one ticket to Majestic." | ticket_clerk | `stated_destination=majestic` (0.92) | `obj.get_ticket` progress 1/2. |
+| 3 | "Yes, general class is fine, please give me the ticket." | ticket_clerk | `requested_ticket=true` (0.89) | Derived `ticket_issued`; `obj.get_ticket` completes; `coach_hint` revealed. |
+| 4 | "Which platform does the Majestic train leave from?" | ticket_clerk | `asked_platform_for_destination=true` (0.90) | `obj.ask_platform` completes; `platform_number` revealed. |
+| 5 | Player walks into the correct platform trigger | zone room | world event `player.entered_area` `area=platform_N` | `obj.go_to_platform` completes; quest completes; XP/badge/streak applied atomically. |
+
+Negative golden cases for the same quest include "I don't want a ticket to Majestic", "Where is Majestic?" (not a destination statement to the clerk), asking a vendor for a ticket (not an allowed role for `requested_ticket`), and entering the wrong platform (event accepted for `obj.go_to_platform` check fails parameter match, recorded as rejected).
+
+## 14. Example Quests and Open Questions
+
+### 14.1 Initial quest set
 
 | Quest | Zone | Core functions | Status |
 |---|---|---|---|
-| **Find Your Platform** | Railway Station | Ask location, state destination, request ticket, ask platform, follow directions | First implementation; required for alpha |
-| **Ticket Counter Queue** (variant) | Railway Station | Ask fare/class, clarify change, confirm purchase | Reuse same NPC/setting; later variant |
-| **Chai Break** | Station concourse / café | Order item, request modification, ask price, pay/thank | Second station quest / reuse café template |
-| **Lost and Found** | Station help desk | Describe a lost item, answer clarifying questions, ask what to do next | Later station chain |
-| **Where Is the Doctor?** | Hospital | Ask directions, state appointment need, answer basic questions | First non-station zone once built |
-| **Order with a Change** | Café/Restaurant | Order food, request no spice/less sugar, ask for bill | Reuse ordering template |
-| **Polite Bargain** | Market | Ask price, compare, make counter-offer, agree/decline, pay | Negotiation template |
-| **First Day at Work** | Office Complex | Introduce self, ask for a person, answer interview questions, ask about role | Formal register template |
+| **Find Your Platform** (`station.find_your_platform`) | Railway Station | Ask directions, state destination, request ticket, ask platform, follow directions | First implementation; required for alpha and all four launch languages. |
+| **Ticket Counter Queue** (variant) | Railway Station | Ask fare/class, clarify change, confirm purchase | Reuses station NPCs and ticket-counter area. |
+| **Lost and Found** | Railway Station help desk | Describe a lost item, answer clarifying questions, ask next step | Later station chain. |
+| **Chai Break** | Station concourse / Café | Order item, request modification, ask price, pay/thank | Reuses ordering template. |
+| **Where Is the Doctor?** | Hospital | Ask directions, state appointment need, answer basic questions | First non-station zone once built. |
+| **Order with a Change** | Café/Restaurant | Order food, request no spice/less sugar, ask for bill | Reuses ordering template. |
+| **Polite Bargain** | Market | Ask price, compare, make a counter-offer, agree/decline, pay | Negotiation template. |
+| **First Day at Work** | Office Complex | Introduce self, ask for a person, answer interview questions, ask about role | Formal register template. |
 
-The first implementation is **Find Your Platform** in English/Hindi/Kannada/Marathi, followed by a second station quest that reuses the same station/NPC kit. Do not start a new zone to prove the engine; prove the full loop in the station first.
+### 14.2 Open questions
 
-## 14. Open Decisions
-
-1. Auto-accept intro quest vs explicit accept: design/UX test; data model supports both.
-2. Hint timing and progressive levels per band: playtest with native speakers and new learners.
-3. Whether pre-accept world actions count: default no; revisit if it causes confusing near-misses in onboarding.
-4. Evaluator acceptance policy for ambiguous/low-confidence facts: requires clarification vs hard reject; define per objective with tests.
-5. Repeat rewards for replay: likely zero/low XP with first-completion bonus; badges once; decide before retention work.
-6. Premium/story quest packs and unlock rules are product decisions; the engine's reward/unlock model supports them but v1 should avoid gating core learning.
-7. Content ownership and native-speaker review workflow per language; assign owners before Phase 5 content production.
+1. **Auto-accept intro quest vs explicit accept.** The model supports both; validate in onboarding playtests.
+2. **Hint timing and cooldown per band.** Start with 75 s inactivity, 20 s cooldown, 4 levels; tune with native speakers and new learners.
+3. **Pre-accept evidence.** Default is no; revisit only if onboarding near-misses are confusing.
+4. **Ambiguous evaluator output.** Choose per objective between clarification-only and no-fact; the engine supports both, product behavior needs tests.
+5. **Replay rewards.** Proposed 10 practice XP with a daily 20 XP cap; decide before retention tuning.
+6. **Daily challenge generation.** Deterministic templates by language/band with no random evaluator facts; product/design to confirm cadence and streak interaction.
+7. **Content ownership and review workflow** for each language; assign owners before quest content production.
+8. **Exact `seed_constraints` DSL.** Example placeholder above; final expression language and validation rules to be frozen with the quest schema in Phase 1.
 
 ## 15. Sources
 
-- Internal architecture references: [AI_CONVERSATION_ARCHITECTURE.md](AI_CONVERSATION_ARCHITECTURE.md), [DATABASE_DESIGN.md](DATABASE_DESIGN.md), [GAME_WORLD_DESIGN.md](GAME_WORLD_DESIGN.md)
-- Sarvam structured output/model capabilities for evaluator: https://docs.sarvam.ai/api/token-factory/models/sarvam-105b
+- Internal: [SYSTEM_ARCHITECTURE.md](SYSTEM_ARCHITECTURE.md), [AI_CONVERSATION_ARCHITECTURE.md](AI_CONVERSATION_ARCHITECTURE.md), [DATABASE_DESIGN.md](DATABASE_DESIGN.md), [API_DESIGN.md](API_DESIGN.md), [GAME_WORLD_DESIGN.md](GAME_WORLD_DESIGN.md)
+- Sarvam structured model reference: https://docs.sarvam.ai/api/token-factory/models/sarvam-105b
 - JSON Schema: https://json-schema.org/
 - Full source register: [SOURCES.md](SOURCES.md)

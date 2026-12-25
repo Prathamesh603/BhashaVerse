@@ -1,196 +1,215 @@
 # Technology Stack
 
 > Status: Architecture decision baseline · Research snapshot: 2026-12-25
-> "Verified" below means the capability was found in the vendor's official documentation at the snapshot. It does not mean it has been tested in BhashaVerse. Anything marked "assumption" requires a spike or benchmark.
+> "Verified" means the capability appears in official documentation at the snapshot. It does not mean it has been tested in BhashaVerse. Any performance/cost figure is a hypothesis unless labeled measured.
 
 ## 1. Selection Criteria
 
-BhashaVerse is not a typical match-based game. The technology must support:
+BhashaVerse is a realistic, voice-first, browser 3D social world. The stack must deliver:
 
-- **Visual quality** close to a modern realistic city experience, with interiors and crowds.
-- **Large but partitioned environments** that load by zone and stream sub-areas.
-- **Authoritative social multiplayer** where a zone holds tens of players and persists between matches.
-- **Voice AI** with low latency, Indian-language accuracy, code-mixing tolerance, and replaceable providers.
-- **A small team's delivery speed** without committing to a microservice fleet or a custom voice stack on day one.
-- **Predictable cost** at pilot scale, with a clear path to hundreds or thousands of concurrent players.
+- **Visual quality** credible as a grounded contemporary Indian city, in a **browser**, without install.
+- **WebGPU rendering** with a practical fallback for browsers without WebGPU.
+- **Authoritative multiplayer** for tens of players and NPCs per zone with WebSocket state sync.
+- **Streaming voice AI** with low latency, Indian-language coverage, and replaceable providers.
+- **Small-team delivery** without a native client, native server fleet, or bespoke media stack.
+- **Predictable cost** at pilot with a clear path to scale.
 
-Weights: visual realism 25%, multiplayer fit 20%, AI/voice integration 15%, asset ecosystem 15%, delivery speed 10%, cost/ops 10%, portability/future 5%.
+Weights: browser visual quality 25%, realtime/multiplayer fit 20%, AI/voice integration 20%, delivery speed 15%, asset ecosystem 10%, cost/ops 10%.
 
 ## 2. Recommendation Summary
 
 | Decision | Recommendation | Primary reason | Main trade-off accepted |
 |---|---|---|---|
-| Game engine | **Unreal Engine 5** | Highest fit for realistic city environments, Lumen/Nanite, World Partition, ready-made environment packs | Heavier build/iteration and larger binaries than Unity/Godot |
-| Client platform | **Windows PC first** | Keeps CPU/GPU and memory budget for realism; no browser sandbox or mobile thermal limits | No instant-play web link; install friction |
-| Gameplay networking | **UE5 dedicated servers** with custom platform session/matchmaking service | One authority for movement, doors, triggers, NPC actors, and replication | Server fleet operations and no built-in global matchmaker |
-| Platform backend | **FastAPI modular monolith** | Fast iteration, async WebSocket support, strongest AI/audio ecosystem | Python CPU cost; needs attention to latency/process model |
-| Human voice | **Vivox Unreal SDK** for v1, behind a provider boundary | Native Unreal positional channels, managed service, server-issued tokens | Vendor dependency, cost to validate, less control than self-hosted WebRTC |
-| Durable database | **PostgreSQL** | Strong consistency and relational modeling for quests, progression, entitlements | Needs schema discipline and migrations |
-| Cache/ephemeral | **Redis** | Reservations, presence, rate limits, queues, leaderboards | Another stateful dependency; must handle persistence/HA |
-| Object storage + CDN | **S3-compatible storage + CDN** | Builds, patches, optional voice evidence, static content | Egress and vendor selection matter at scale |
-| AI providers | **Sarvam first**, provider-agnostic interfaces | Indian-language STT/LLM/TTS with current code-mix support | Real vendor-concentration and rate-limit risk until second provider is integrated |
-| Infrastructure | **Docker + managed containers/VMs in India region**; Agones/Kubernetes later | Lowest operational load for alpha | Manual game-server capacity management at first |
+| Client rendering | **Three.js with `WebGPURenderer` and TSL**, WebGL2 fallback | Browser-native, mature WebGL/WebGPU path, strong PBR/glTF/Web Audio ecosystem, full control | Must assemble engine-level features (streaming, LOD, physics, audio, networking) ourselves |
+| Language/build | **TypeScript + Vite** | Fast iteration, typed client/shared packages, small bundles, modern module output | Browser compatibility testing is mandatory |
+| UI/HUD | **DOM + React/TypeScript** | Accessible, localizable, testable menus/captions; no in-canvas text rendering for critical UI | Two rendering worlds (DOM + WebGL) to coordinate |
+| Physics | **Rapier 3D (WASM)** | Same library client and Node server; character controller, raycasts, rigid bodies | WASM startup and server-side determinism must be tested |
+| Realtime gameplay | **Node.js + TypeScript + Colyseus** rooms over WebSocket | Room-based state sync/schema, matchmaking patterns, browser-native transport, shared TS types | Node room servers must be operated; WebSocket head-of-line/latency limitations vs raw UDP/WebTransport |
+| Platform API | **Python 3.12 + FastAPI** modular monolith | Best AI/audio ecosystem, async HTTP/WebSocket, typed APIs | Two backend runtimes (Python + Node) to operate |
+| AI providers | **Sarvam-first adapters** | Indian-language STT/LLM/TTS, streaming, code-mix support | Vendor concentration until a second provider is integrated |
+| Human voice | **LiveKit** (Cloud or self-hosted) behind a `HumanVoiceProvider` | Browser WebRTC, SFU rooms, token auth, moderation APIs, open-source option | Another vendor/service; positional audio is client-side Web Audio work |
+| Durable data | **PostgreSQL** | ACID for quests, progression, identity, moderation | Schema/migration discipline |
+| Ephemeral data | **Redis** | Seats, presence, queues, rate limits, presence coordination, leaderboards | Another stateful dependency; must not be the sole durable store |
+| Static delivery | **CDN + object storage** | Fast large asset loading, instant app updates, no client installer | Asset payload size/streaming discipline is critical |
+| Hosting | **Static web hosting + containers in India region**; no Kubernetes at pilot | Lowest ops for alpha; client-side rendering avoids cloud GPU costs | Realtime room scaling/coordination still requires care |
 
-## 3. 3D Engine Evaluation
+## 3. Client Rendering: Three.js + WebGPU
 
 ### 3.1 Compared Options
 
-| Criterion | Unreal Engine 5 | Unity 6 | Godot 4 | Three.js | Babylon.js |
-|---|---|---|---|---|---|
-| Realistic city visuals out of the box | **Excellent** — Lumen global illumination/reflections, Nanite virtualized geometry, VSM, post-processing | **Strong with HDRP**, but requires more art/lighting setup to match high-end UE looks | **Fair/improving**; not yet a realistic AAA city default | **Limited at this scope**; custom renderer and optimization burden | **Limited to moderate**; strong web 3D engine but not high-fidelity city at scale |
-| Large-world tooling | **World Partition, HLOD, Data Layers, Level Instancing** (verified) | Additive scenes, Addressables, custom streaming; workable but more custom | Scene/level streaming; workable, more manual | Manual scene/culling/LOD; very custom | Manual or community tooling; custom |
-| Dedicated server support | **Native** (`NM_DedicatedServer`, replication, RPCs; verified) | Netcode for GameObjects / third-party | High-level multiplayer; dedicated server possible, ecosystem smaller | You build/operate Node server; client trust issues | You build/operate Node server; client trust issues |
-| Ready realistic environment assets | **Largest** — Fab has UE-native environment/interior kits; Quixel/Megascans integration | Large Asset Store, but conversion and URP/HDRP material work | Growing, mostly stylized/indie | Khronos glTF/KTX2 pipelines, manual adaptation | glTF/KTX2, manual adaptation |
-| Character/animation tools | MetaHuman, Control Rig, IK, StateTree, sequencer; steep learning curve | Strong humanoid/animation ecosystem, timeline, cinematics | Good for indie, smaller realistic character ecosystem | Custom or third-party | Custom or third-party |
-| Web deployment | **Pixel Streaming** only for full UE fidelity; native web export not equivalent | WebGL/WebGPU builds possible with quality reductions | Web export possible with quality reductions | Native to web | Native to web |
-| Mobile fit | Possible but not the same experience | Strongest cross-platform story | Strongest lightweight/mobile story | Mobile browsers limited | Mobile browsers limited |
-| Team accessibility | C++/Blueprints; highest learning curve | C#; large talent pool | GDScript/C#; easiest onboarding | JS/TS; web talent | JS/TS; web talent |
+| Criterion | Three.js + WebGPU | Babylon.js | PlayCanvas | Custom WebGPU renderer |
+|---|---|---|---|---|
+| Browser-native 3D | **Yes** | **Yes** | **Yes** | Yes, huge effort |
+| WebGPU readiness | `WebGPURenderer` + TSL node materials; WebGL2 fallback path in recent versions | Strong WebGPU-first engine | WebGPU support evolving | Everything custom |
+| Scene/PBR/glTF | Strong PBR, glTF loader, KTX2/Draco/Meshopt, post-processing, Web Audio integration | Strong built-in engine features | Editor-first, component system | Must build |
+| Realistic asset pipeline | Blender → glTF/GLB + KTX2 is straightforward | Same | Same | Requires bespoke pipeline work |
+| Code-first control | **Excellent** — explicit render loop, TSL, composability | Good; more engine abstractions | Editor-centric, scripting | Maximum control |
+| Ecosystem/talent | **Largest Three.js/WebGL/WebGPU community**; many examples and loaders | Strong and focused | Niche but professional | Rare |
+| Network integration | Pair with Colyseus or custom WebSocket; no built-in multiplayer | Built-in playground/networking patterns, but we need authoritative custom rooms | Built-in multiplayer/cloud features | Build |
+| Delivery size | Small core + only imported modules; asset size dominates | Small-to-medium | Small-to-medium | Small if minimal |
+| Fit for BhashaVerse | **Best balance** | **Strong alternative** | Good if editor-first workflow preferred | Rejected |
 
-### 3.2 Why Unreal Engine 5
+### 3.2 Why Three.js + WebGPU
 
-BhashaVerse's main product risk is **not looking like an educational game**. UE5's lighting, material, geometry, and streaming features provide the shortest credible path to a realistic modern station and city interior, and the Fab marketplace has the most directly usable UE-native realistic environment kits. Dedicated-server replication is core engine functionality, not an add-on. The cost is engineering complexity and iteration speed; that is manageable with a disciplined C++/Blueprint boundary and an early build pipeline.
+- **Product is a web game:** no installer, instant updates, link-based access, and CDN content delivery. This is a product requirement, not just a technical preference.
+- **Three.js owns the render loop:** WebGPURenderer with TSL shaders/materials lets us build a tailored realistic pipeline (PBR, baked lightmaps, reflection probes, post-processing) without fighting a heavyweight engine.
+- **glTF/KTX2 pipeline:** Blender-exported GLB with KTX2 compressed textures and Meshopt/Draco geometry loads efficiently in the browser. The same format works for zone chunks, props, and characters.
+- **Web Audio integration:** spatial NPC voice and human voice are first-class browser audio concerns; DOM UI and accessible captions fit naturally.
+- **Colyseus/TypeScript fit:** shared types between client and realtime rooms reduce protocol drift.
 
-### 3.3 Why Not Unity, Godot, or Web Engines
+**Trade-offs accepted:** Three.js is a renderer, not a full game engine. We must build or choose libraries for physics (Rapier), character controller, streaming, LOD management, navigation, animation state machines, audio mixing, and networking. The plan budgets engineering for these rather than pretending they are free.
 
-- **Unity 6** is a credible alternative and would be chosen if the team were already Unity-strong or if mobile/web parity mattered more. For a realistic, interior-heavy, desktop city with a dedicated-server social world, UE5 has the stronger default tool and asset fit. Do not run two engines.
-- **Godot 4** is excellent for a lean stylized multiplayer game, but realistic city content and high-end rendering/asset availability are weaker for this brief.
-- **Three.js / Babylon.js** would force the team to build large parts of the rendering, streaming, LOD, character, animation, and networking stack. They make sense for a lightweight web-first product, not for this visual target.
-- **Browser delivery trade-off:** Full UE5-level realism in a browser is effectively **Pixel Streaming** — GPU-rendered frames from the cloud. That introduces per-user GPU cost, video bitrate/latency sensitivity, and scaling economics that conflict with a low-cost language product. A native WebGL/WebGPU build would require reducing geometry, lighting, texture sizes, NPC detail, and effects; it is a different product scope. Browser/mobile can be revisited after the desktop world and unit economics are proven.
+**Why not Babylon.js?** It is the strongest alternative and should be reconsidered if the team is already Babylon-fluent or the built-in engine features (physics, navigation, GUI) outweigh the larger abstraction layer. It was not chosen because the team's web/3D plan and library ecosystem target is Three.js-first, and the architecture values explicit control over the render loop.
 
-### 3.4 Engine Version and Platform Policy
+**Why not PlayCanvas?** PlayCanvas is editor-first and would change the team workflow; it is unnecessary for a code-first Three.js team.
 
-- Pin one UE 5.x minor and patch release for each milestone. Do not auto-upgrade mid-milestone.
-- Validate plugins (Vivox SDK, backend HTTP/WebSocket, audio capture, facial animation, build tools) against the pinned release in Phase 1.
-- Ship **Windows x64** first with DX12 and a documented minimum/recommended spec after the visual target and performance spike.
-- Build **Linux dedicated servers** from the same project; keep server maps free of client-only visual content.
-- Do not invest in console/mobile ports before v1. The reproduction/portability/documentation burden is not justified.
+### 3.3 Client Technology Choices
 
-## 4. Backend Evaluation
+| Concern | Choice | Notes |
+|---|---|---|
+| Renderer | `THREE.WebGPURenderer` (TSL for custom materials) with WebGL2 fallback | Pin a Three.js release; test WebGPU and WebGL2 paths separately |
+| Build/dev | Vite + TypeScript (strict) | Code-split DOM UI, lazy-load non-critical modules |
+| UI | React + TypeScript in DOM, portal overlays | No critical UI rendered only in canvas; captions/controls are HTML for accessibility |
+| State | Small typed store for UI/app state; scene/world state stays in game systems | Avoid React re-rendering the Three.js scene graph |
+| Physics/collision | Rapier 3D WASM (`rapier3d-compat` or equivalent) | Client prediction + server authority; share collision definitions |
+| Loading | GLTFLoader + DRACOLoader/MeshoptDecoder + KTX2Loader | HTTP cache + CDN; chunk manifests; preload next area |
+| Animation | `AnimationMixer`, animation graphs/state machines, LOD-specific clips | Lipsync via blendshapes/jaw bones driven by TTS audio amplitude or timing if available |
+| Audio | Web Audio API (`AudioContext`, PannerNode/HRTF, AudioWorklet where needed) | Browser autoplay policies require user gesture; handle resume/gesture flows |
+| Input | Pointer Lock + Keyboard/Mouse; later gamepad/touch | Accessibility: remappable keys, hold/toggle PTT |
+| AI voice transport | WebSocket (WSS) binary PCM + JSON control | 16 kHz mono linear16 capture via AudioWorklet/web audio; streaming playback |
+| Gameplay transport | Colyseus WebSocket (WSS) | State sync + RPC/events; WebTransport is a future optimization if available/needed |
+| Human voice | LiveKit WebRTC Web SDK | Separate SFU room per zone instance; positional audio via Web Audio panner |
+| Telemetry | Batch/queued OTLP/HTTP or vendor SDK; consent-aware | Never log tokens/audio/transcripts |
 
-| Criterion | Python + FastAPI | Node.js + TypeScript | Go |
-|---|---|---|---|
-| AI/STT/LLM/TTS SDK and audio tooling | **Best** — official Sarvam Python SDK, ML/audio libraries, async HTTP/WebSocket | Good — Sarvam JavaScript SDK, strong WebSocket ecosystem | Weakest for AI libraries; generally requires HTTP clients and more custom code |
-| Handwritten async APIs | Strong (Pydantic, async), good OpenAPI generation | Strong (Fastify/Nest), very strong realtime ecosystem | Strong performance, more boilerplate |
-| Realtime WebSocket handling | Good with uvicorn/WS; must control event loop and process model | **Best** default choice for high-connection WebSocket fan-out | Excellent raw concurrency; more engineering effort |
-| CPU efficiency per connection | Lowest of the three | Medium | **Highest** |
-| Delivery speed for small team | **Best for AI orchestration and product APIs** | Good, especially if team is TypeScript-heavy | Slower for AI-heavy logic |
-| Operational simplicity | Simple single deployable; GIL limits CPU-bound work | Simple with Node runtime | Simple static binary |
-
-**Recommendation:** **FastAPI modular monolith** for platform APIs and AI orchestration. It matches the AI/audio ecosystem and lets one team iterate quickly. Use async I/O and a process manager; keep CPU/GPU-heavy work (audio processing, local STT if ever added) out of the web workers. If AI WebSocket connection volume becomes a measured bottleneck, split the conversation gateway into its own horizontally scaled deployment and, if profiling proves it necessary, rewrite the hot realtime transport in Go or Node. That is a scale-triggered extraction, not a day-one architecture.
-
-**Why not a full microservice fleet now:** identity, quests, progression, and conversations share tight data and evolve together in early phases. Splitting them now multiplies deployment, tracing, contract, and failure-mode work before product-market fit.
-
-## 5. Multiplayer Infrastructure Evaluation
+## 4. Realtime Gameplay: Node.js + Colyseus
 
 | Option | Fit | Assessment |
 |---|---|---|
-| **UE dedicated servers + custom session service** | **Chosen for gameplay** | Authoritative movement, replication, NPC actors, doors, proximity checks, quest triggers. The platform service owns world/shard directory, seat reservation, tickets, reconnection, and zone travel. |
-| Nakama | Good general game backend | Has an Unreal SDK (UE 5.3+ verified) and matchmaking/social features. But using it for realtime state would duplicate UE's replication, and using it only for accounts/social adds another platform next to FastAPI. Revisit if social features (friends, guilds, chat) become large enough to justify it. |
-| Colyseus | Strong Node.js room framework | Quickmatchmaking and state sync for browser/Unity projects. Its Unreal path at the research snapshot relies on a beta native SDK; not the lowest-risk fit for a high-fidelity UE city with UE-native replication. Rejected for gameplay. |
-| Photon Fusion for Unreal | Mature managed realtime | Stable UE packages and cloudy managed scaling. It would replace UE dedicated servers with a third-party networking model and pricing; for a cooperative social world, native UE servers are more direct. Keep as a contingency if dedicated-server operations prove too costly. |
-| Custom WebSocket movement sync | Not recommended | WebSockets are fine for social and conversations, but not for movement replication with packet loss/latency in a UE action-style character controller. |
-| Human voice vendor | **Separate decision** | See section 6. Never use the gameplay replication channel for live voice. |
+| **Colyseus (Node/TS)** | **Chosen** | Room-based authoritative servers, schema/state synchronization, browser SDK, matchmaking patterns, shared TypeScript types with client. Room logic can run Rapier for collision and validate inputs. |
+| Custom Node.js + `ws` | Viable but slower to build | Maximum control, but we would rebuild room lifecycle, serialization, matchmaking, and reconnection patterns. Consider only if Colyseus proves constraining. |
+| Socket.IO / PartyKit | Good for chat/lobbies, not state sync | No schema state sync for a 3D world; not chosen for gameplay. |
+| Nakama | Good social backend | Realtime multiplayer is client-relay/match-handler oriented; would duplicate room/state logic or require custom authoritative code. Reconsider only if social features outgrow FastAPI. |
+| WebRTC data channels / peer-to-peer | Poor fit | No reliable authoritative server, poor for 30–40 player social zones. |
+| WebTransport | Future transport option | Lower head-of-line blocking than WebSocket; not universally available and adds server/proxy complexity. Keep transport behind an interface and revisit after profiling. |
 
-**Decision:** one city shard equals a group of UE zone-server instances, coordinated by the session service. Players connect directly to a zone server for gameplay (UDP via UE), and separately to the voice vendor for voice.
+**Architecture fit:** platform FastAPI owns worlds/shards/seats/tickets/quests; Node Colyseus owns each zone room's simulation and state. The platform reserves a seat and asks the realtime service to reserve/ensure a room; client joins the room via WebSocket with a short-lived ticket; `onAuth` validates it. This is a clear split of durable truth vs ephemeral simulation.
 
-## 6. Human Voice: Vivox vs LiveKit
+**Why not put realtime rooms in FastAPI?** Python async WebSocket fan-out and CPU simulation are workable at small scale but weaker than Node/TS for event-loop-heavy room logic and shared TypeScript types. AI/quest APIs benefit more from Python. Two runtimes are accepted; the boundary is explicit and small.
 
-This is distinct from AI NPC audio. It must be delayed until Phase 7, opt-in, and independently disableable.
+**Why not use DB for room state?** Positions/interactions are ephemeral and high-frequency; they live in room memory and Redis where needed (presence, seat reservations), never in Postgres per tick.
 
-| Criterion | Vivox | LiveKit | Custom WebRTC |
+## 5. Platform Backend: FastAPI Modular Monolith
+
+| Criterion | FastAPI (Python) | Node.js (TypeScript) | Go |
 |---|---|---|---|
-| Unreal integration | **Official Unreal SDK with C++ wrapper and Blueprints**; positional/3D channels documented | Official **C++ SDK** (Windows/Linux/macOS), but no official first-party Unreal plugin at the snapshot; wrapping it as a UE plugin is project work | Very high effort: libwebrtc, signaling, SFU, TURN, echo cancellation, client integration |
-| Positional audio | **Built-in positional channels** with distance attenuation, directionality, participant range events | Selective subscription and client spatialization; server APIs can control subscriptions | Build everything |
-| Moderation/ops | Server APIs for mute/kick; SDK mentions server-side recording and STT/TTS accessibility | Self-host/open-source control; room admins and subscription APIs; build recording/moderation tooling | Build everything |
-| Infrastructure control | Managed vendor | Managed cloud or self-host SFU | Full control |
-| Cost/ops | Vendor pricing to validate | Cloud pricing or self-hosted infra plus bandwidth | Highest engineering + ops |
-| Lock-in | High unless hidden behind interface | Medium; open-source SFU reduces lock-in | None |
+| AI/STT/LLM/TTS SDK and audio tooling | **Best** | Good | Weakest |
+| Async APIs/WebSocket for AI gateway | Strong | **Strong** | Strong raw performance |
+| Delivery speed | **Best for AI/product** | Good | More boilerplate |
+| CPU efficiency | Lower | Medium | High |
+| Fit with realtime rooms | Separate service via HTTP/Redis | Could unify TS | Separate service |
 
-**Recommendation:** **Vivox Unreal SDK for v1** with a `HumanVoiceProvider` interface and a short Phase 7 bake-off against a LiveKit C++ wrapper spike. Vivox gives the fastest path to credible 3D positional voice in UE with an official plugin. The main risk is commercial terms and moderation depth; that is a time-boxed validation item, not an architecture blocker. Build no custom voice stack.
+**Recommendation:** FastAPI modular monolith for identity, worlds, sessions, quests, progression, moderation, content registry, and AI orchestration. At pilot it is one deployable plus a worker. Split the AI conversation gateway only when measured WebSocket/connection load or independent deploy cadence requires it.
 
-## 7. Data and Storage Evaluation
+**Why not microservices now?** Identity/quests/progression/conversations share transactions and evolve together. Keep modules and schemas separate inside one deployable; use an outbox and explicit service interfaces so extraction is mechanical later.
 
-| Store | Product | Why | Alternatives considered |
-|---|---|---|---|
-| **PostgreSQL** | Users, identities, entitlements, quest definitions metadata, quest instances, quest evidence, conversations metadata, progression ledger, moderation records, reports | ACID transactions and relational integrity for progression and entitlements; JSONB for flexible evidence payloads | MySQL (viable, weaker JSON/extension ecosystem for this use); DynamoDB (not ideal for relational quest/progression queries); single database for everything (rejected) |
-| **Redis** | Session tickets/nonces, seat reservations, matchmaking queues, presence, rate-limit buckets, leaderboards, provider circuit state | Sub-millisecond ephemeral state; TTLs; sorted sets | In-memory per service (does not survive scale-out); Postgres advisory locks (too slow/hot for heartbeat paths) |
-| **S3-compatible object storage** | Client builds/patches, optional reported-audio evidence, exported content, backups of large artifacts | Durable, cheap at rest, CDN-friendly | Serving large files from API servers or database (rejected) |
-| **CDN** | Game builds, static website, asset patches, optional short-lived audio downloads | Regional latency and egress reduction | Single-origin downloads (poor for large Indian user base) |
-| **Vector store** | **Not at launch** | NPC memory and quest semantics are small and scoped; no need for RAG over large corpora | Add only when a real knowledge base exceeds prompt budgets |
+## 6. Human Voice: LiveKit vs Alternatives
 
-Do not store real-time positions, transient conversation audio, or matchmaking state in PostgreSQL. Do not use Redis as the sole durable record for quest completion or purchases.
+| Option | Browser fit | Positional audio | Auth/moderation | Ops/lock-in |
+|---|---|---|---|---|
+| **LiveKit** | **Web SDK, WebRTC**; broad browser support | Client-side Web Audio panner over subscribed audio tracks (validate echo cancellation/mixing) | JWT access tokens; admin APIs; webhooks; self-host or cloud | Medium; open-source SFU can be self-hosted |
+| Agora / 100ms | Strong web SDKs, managed | Spatial audio features may exist (verify plan/SDK) | Managed dashboards/tokens | Vendor lock-in, pricing |
+| Daily.co | Good web SDK | Client-side spatialization | Managed APIs | Vendor lock-in |
+| Custom WebRTC + SFU | Full control | Build all spatial/mixing | Build all | Highest engineering/ops burden; rejected |
+| Discord/third-party overlay | Not integrated | No | Off-platform moderation | Breaks immersion/safety; rejected |
+
+**Decision:** **LiveKit** behind `HumanVoiceProvider`. Use LiveKit Cloud for the pilot unless self-hosting is already an operational strength; both use the same SDK/room model. Server-issued tokens scope participant identity, room, publish/subscribe permissions, and expiry. Each zone instance owns a LiveKit room; participants who can hear each other are in the same room. Proximity/subscription logic is client-side using participant audio tracks + Web Audio PannerNodes. Block/mute enforcement uses LiveKit server APIs where possible and client-side subscription filtering where not; private rooms use separate LiveKit rooms.
+
+**Risks to validate in Phase 7 spike:** browser autoplay/mic permissions, positional mixing with Web Audio, echo cancellation on game audio, LiveKit Cloud latency from India, pricing, and whether block/private-room isolation can be enforced server-side enough.
+
+## 7. Data and Storage
+
+| Store | Product | Why |
+|---|---|---|
+| **PostgreSQL** | Accounts, profiles, consents, quests, evidence, progression ledger, conversations metadata, moderation, audit | ACID transactions and relational integrity; JSONB for flexible payloads |
+| **Redis** | Seats, room presence, queues, rate limits, idempotency, leaderboards, circuit state | Low-latency ephemeral state with TTLs |
+| **S3-compatible object storage** | Static app/asset builds, optional reported audio evidence, exports, large artifacts | Durable, CDN-friendly, lifecycle/access control |
+| **CDN** | App bundle, GLB/KTX2 chunks, audio, static content, updates | Fast delivery in India and elsewhere; immediate updates |
+| **Vector store** | **Not at launch** | NPC memory/quest scope is small; no RAG corpus yet |
+
+Postgres is the system of record. Redis loss may reset caches/rates/leaderboards but must not lose quest completion, XP, entitlements, or moderation records.
 
 ## 8. AI Provider Stack
 
-Recommended first implementation:
+Verified from official Sarvam docs at snapshot:
 
-| Function | Provider / model | Verified capability (official docs) | Role |
+| Function | Model | Verified capability | Role |
 |---|---|---|---|
-| Speech-to-text | Sarvam **Saaras v4** (`saaras:v4`) | Realtime WebSocket at `/speech-to-text-realtime/ws`, partial/final transcripts, VAD or manual endpointing, 16 kHz mono linear16, language auto-detection, `codemix`/`transcribe` modes, keyterm prompting, 22 Indian languages + English | Convert player mic turn to text |
-| Dialogue | Sarvam **`sarvam-105b-conversations`** via `POST /v2/chat/completions` | 32K context, tuned for real-time dialogue/voice agents, OpenAI-compatible schema, streaming supported, no reasoning mode | In-character NPC reply generation |
-| Text-to-speech | Sarvam **`bulbul:v4-flash`** | HTTP streaming and WebSocket, 11 languages, 200+ persona voices, code-mixed text support; limits 3,500 chars (HTTP stream) / 2,500 chars (REST, WebSocket message) | NPC voice playback |
-| Optional evaluator/strong reasoning | `sarvam-105b` or secondary provider | 128K context, reasoning-capable, structured outputs/tool calling | Quest evidence extraction, offline content checks |
-| Secondary/failover | OpenAI-compatible LLM adapter, second STT/TTS provider or self-hosted models | Not yet selected/tested | Remove single-vendor dependency before public launch |
+| STT | **Saaras v4** (`saaras:v4`) | Realtime WebSocket `wss://api.sarvam.ai/speech-to-text-realtime/ws`; 16 kHz mono linear16; partial/final; VAD/manual endpointing; auto language detection; 22 Indian languages + English; `codemix`/`transcribe`; keyterms | Player speech → text |
+| Dialogue | **`sarvam-105b-conversations`** | `POST /v2/chat/completions`, OpenAI-compatible, 32K context, tuned for realtime conversation/voice agents, streaming, no reasoning mode | In-character NPC replies |
+| TTS | **`bulbul:v4-flash`** | HTTP streaming and WebSocket; 11 languages; 200+ persona voices (voices page reported 261 v4 Flash IDs); code-mixed text; limits 3,500 chars HTTP stream / 2,500 REST/WS | NPC speech audio |
+| Evaluator | `sarvam-105b` or configured structured-output model | 128K context, reasoning-capable, structured outputs/tool calling | Allow-listed quest evidence extraction |
+| Secondary/failover | OpenAI-compatible LLM + second STT/TTS provider or self-hosted | To select and validate before public launch | Remove single-vendor dependency |
 
-> Voice count and limits: the Sarvam voices page reports 261 Bulbul v4 Flash persona IDs at the snapshot; other pages describe "200+". Use the voice catalog at implementation time and pin valid speaker IDs. TTS input limits are 3,500 characters for HTTP streaming, 2,500 for REST/WebSocket messages per docs; keep NPC replies far shorter.
+**Rules:** provider keys only server-side; `SttProvider`, `DialogueProvider`, `TtsProvider`, `QuestEvaluator` interfaces; contract tests; secondary provider required before public launch; no direct state mutation by models; human voice separate from AI voice.
 
-**Why Sarvam first:** official realtime STT with code-mix and Indian-language coverage, a conversational 105B variant, TTS with persona voices, and published list pricing. **Why not Sarvam-only:** the adapter boundary is mandatory (`SttProvider`, `DialogueProvider`, `TtsProvider`, `QuestEvaluator`). A second provider must pass contract tests before launch because account-level rate limits, regional latency, commercial terms, and outages are all real risks.
-
-## 9. Infrastructure and Cloud
+## 9. Infrastructure and Hosting
 
 | Need | Pilot recommendation | Scale path |
 |---|---|---|
-| Compute for platform/AI | Managed container service or 2 small VMs running Docker Compose, in an India region | Autoscaled container service; split conversation workers; regional replicas |
-| PostgreSQL | Managed PostgreSQL with point-in-time recovery | Read replicas for analytics if needed; partition high-volume event tables |
-| Redis | Managed Redis with persistence | Redis Cluster or managed HA |
-| Object storage/CDN | S3-compatible bucket + CDN with signed URLs for private audio | Multi-region CDN; lifecycle rules |
-| Zone servers | Dedicated Linux VMs or bare-metal game hosting in India; Docker images; one process per zone instance | Agones on Kubernetes or a game-server hosting platform; autoscaling pools per zone type |
-| Voice | Vivox managed | Vivox regional/channel scaling or LiveKit migration if justified |
-| Observability | OpenTelemetry SDKs → managed metrics/logs/traces or Grafana stack | Same, plus SLO alerting, cost dashboards, per-provider tracing |
-| CI/CD | GitHub Actions (or equivalent) for build/test/images; Unreal build agents for client/server binaries | Dedicated build farm; signed client builds |
+| Web client/assets | Static site on CDN (Cloudflare/Vercel/Netlify/S3+CloudFront) | Multi-CDN/edge caching; immutable hashed assets; delta/zone chunk loading |
+| Platform API/AI gateway | Managed Python container service or Docker on small VMs in India region; 2 instances | Autoscale; split conversation gateway; regional replicas |
+| Realtime rooms | Node/Colyseus containers on small VMs or managed container service; Redis presence; 1–3 processes | Horizontal room servers with routing; WebTransport later if needed |
+| PostgreSQL | Managed HA + PITR, India region | Read replicas/warehouse; partitioning |
+| Redis | Managed HA/persistence | Redis Cluster or managed scale tier |
+| Object storage | S3-compatible + lifecycle | Content-addressed immutable assets; optional evidence bucket private |
+| Human voice | LiveKit Cloud (or self-host SFU) | LiveKit Cloud scaling or self-host regional SFUs |
+| Observability | OpenTelemetry → managed or Grafana stack | Same plus SLO alerting/cost dashboards |
 
-**Why not Kubernetes/Agones on day one:** a social-world pilot does not need cluster orchestration. Managed Postgres/Redis/object storage plus a small number of zone VMs is cheaper and easier to debug. Move to Agones when zone-instance allocation, draining, and autoscaling are frequent enough to justify the platform complexity. See `DEPLOYMENT_ARCHITECTURE.md` for triggers.
+**Why not Kubernetes at pilot:** static web hosting + a few containers/VMs + LiveKit Cloud is operationally simpler. Move to Kubernetes when many realtime room processes need orchestration/autoscaling, or multiple services need independent scaling/deploy cadence.
 
 ## 10. Verified Capabilities vs Assumptions
 
-| Claim | Status | Evidence / test needed |
+| Claim | Status | Test needed |
 |---|---|---|
-| UE5 has World Partition, HLOD, Lumen/Nanite, dedicated servers and replication | **Verified in official docs** | Still benchmark with BhashaVerse map and target hardware |
-| Sarvam Saaras v4 realtime STT supports partials, auto language, code-mix, 16 kHz linear16 | **Verified in official docs** | Measure latency/accuracy on noisy game audio, Kannada/Marathi, code-mix |
-| Sarvam 105B conversations supports streaming, 32K context | **Verified in official docs** | Measure TTFT, quality, prompt-injection resistance, cost per turn |
-| Bulbul v4 Flash supports HTTP/WebSocket streaming and 11 languages | **Verified in official docs** | Measure TTFB, voice quality per language, Kannada/Marathi voice auditions |
-| Vivox has an official Unreal SDK with positional channels | **Verified in official docs** | Validate UE version compatibility, India latency, pricing, moderation APIs |
-| LiveKit C++ SDK works inside UE on Windows | **Plausible, not verified in BhashaVerse** | Requires a 5–10 day spike wrapping it as a UE plugin |
-| UE dedicated server capacity per zone (24–40 players) | **Assumption** | Load test with 20/40/60 synthetic players + NPCs + voice |
-| Target voice latency | **Target, not measured** | Instrument first audio, STT final, LLM TTFT, TTS TTFB in staging |
-| Cost ranges | **Planning envelopes** | Replace with actual usage after Phase 4/7 |
+| Three.js has `WebGPURenderer`/TSL and a WebGL2 fallback path in recent versions | Verified in official docs/repo; pin version | Validate pinned release on target browsers; WebGPU and fallback visual parity/performance |
+| WebGPU browser support is substantial on desktop Chrome/Edge and improving elsewhere | Verified in browser/vendor docs; changes fast | Browser-compatibility matrix at target date; no promise for all browsers |
+| Web Audio/WebRTC mic capture works with user gesture/permission on target browsers | Verified platform capability | Echo cancellation, Bluetooth mics, autoplay unlock, Safari/Edge quirks |
+| Colyseus supports rooms, schema state sync, matchmaking, reconnection | Verified in docs | Benchmark 40 players per room, state patch size, reconnect behavior, Node CPU |
+| Rapier 3D runs in browser WASM and Node | Verified in docs | Determinism/kinematic character behavior, start time, bundle size, server CPU at 40 players |
+| LiveKit Web SDK supports browser WebRTC rooms and server token/admin APIs | Verified in docs | Positional audio via Web Audio, echo, India latency, block enforcement, cost |
+| Sarvam STT/LLM/TTS capabilities | Verified in docs | Real noisy Kannada/Marathi/Hindi audio, latency, cost, native-script quality |
+| 24–40 players per zone room | **Assumption** | Load test at 24/40/60 with NPCs |
+| First-audio targets (median ≤ 2.5 s, p95 ≤ 4.5 s) | **Target** | End-to-end staging measurements |
+| 60 fps at 1080p on reference desktop in WebGPU | **Target** | Visual/performance spike with station content |
+| Cost envelopes | **Planning hypotheses** | Replace with actual usage/pricing after spikes |
 
 ## 11. Rejected Alternatives and Revisit Triggers
 
 | Rejected | Why | Revisit when |
 |---|---|---|
-| Browser-first realistic world | Pixel Streaming GPU costs and latency; WebGL fidelity and asset size limits | Unit economics work with cloud GPU rendering, or a deliberately stylized web experience is approved |
-| Custom WebRTC/SFU and TURN infrastructure | High engineering and 24/7 ops burden; voice is not the core differentiator | Scale pricing makes managed voice uneconomic and a dedicated realtime team exists |
-| Full microservices now | Premature operational load | A module needs independent scaling, different availability/latency SLO, or ownership split |
-| Building city assets from scratch | Time and quality risk; mature licensed kits exist | A specific hero asset or culturally critical set is unavailable with acceptable rights |
-| Nakama/Colyseus/Photon for gameplay | Duplicates UE replication or adds unproven UE integration | UE dedicated-server ops become unsustainable or social platform features outgrow FastAPI |
-| Sarvam-only AI | Vendor concentration and account-level limits | Never before public launch; secondary provider required |
-| Mobile in v1 | Thermal, GPU, memory, and control complexity dilute first experience | Desktop world and retention are proven; separate mobile design exists |
-| Single giant open-world map | Empty-city risk, server complexity, poor content density | Multiple dense zones retain players and shared-world traversal becomes a retention driver |
+| Native desktop client | Product is explicitly browser-based; install friction and native-specific ops are unnecessary | Browser cannot hit the agreed visual/performance bar after optimization, or product scope changes |
+| Babylon.js | Viable; chosen Three.js for code-first control and ecosystem | Three.js development velocity/framework gaps become a measured drag |
+| Custom WebRTC/SFU | High engineering/ops burden | LiveKit pricing/features make self-host or alternative necessary; we already keep provider interface |
+| P2P networking / peer-hosted rooms | No reliable authority/anti-cheat, poor 40-player social world | Never for production; dev-only if at all |
+| WebSocket for live human voice media | Latency/jitter/echo; WebRTC is the right transport | Never for voice |
+| Full microservices now | Premature ops/contract overhead | A module needs independent scaling/SLO/team boundary |
+| Kubernetes at pilot | More ops than value at alpha scale | Multiple room processes/services need autoscaling/orchestration |
+| Building all art in-house | Too slow; quality risk | A hero/cultural asset cannot be licensed or adapted acceptably |
+| Sarvam-only AI | Vendor outage/rate-limit concentration | Never before public launch; secondary provider required |
+| Mobile/VR at launch | Browser/GPU/input/thermal scope creep | Desktop web retention and performance are proven |
 
 ## 12. Reference Sources
 
-- Unreal Engine World Partition: https://dev.epicgames.com/documentation/en-us/unreal-engine/world-partition-in-unreal-engine
-- Unreal Engine networking overview: https://dev.epicgames.com/documentation/unreal-engine/networking-overview-for-unreal-engine
+- Three.js WebGPURenderer: https://threejs.org/docs/#api/en/renderers/WebGPURenderer
+- Three.js TSL / WebGPU: https://threejs.org/docs/#api/en/nodes/TSL
+- Three.js manual / examples: https://threejs.org/manual/ · https://threejs.org/examples/
+- WebGPU API (MDN): https://developer.mozilla.org/en-US/docs/Web/API/WebGPU_API
+- Web Audio API (MDN): https://developer.mozilla.org/en-US/docs/Web/API/Web_Audio_API
+- Rapier: https://rapier.rs/docs/
+- Colyseus: https://docs.colyseus.io/
+- LiveKit docs: https://docs.livekit.io/
 - Sarvam realtime STT: https://docs.sarvam.ai/api-reference/speech-to-text/transcribe/realtime/ws
 - Sarvam chat completions: https://docs.sarvam.ai/api/token-factory/chat-completions
-- Sarvam Sarvam-105B: https://docs.sarvam.ai/api/token-factory/models/sarvam-105b
+- Sarvam-105B: https://docs.sarvam.ai/api/token-factory/models/sarvam-105b
 - Sarvam Bulbul: https://docs.sarvam.ai/api/api-guides-tutorials/models/bulbul
-- Sarvam TTS HTTP streaming: https://docs.sarvam.ai/api/api-guides-tutorials/text-to-speech/streaming-api/http-stream
-- Sarvam pricing and rate limits: https://docs.sarvam.ai/api/getting-started/pricing · https://docs.sarvam.ai/api/getting-started/rate-limits
-- Vivox Unreal SDK: https://docs.unity.com/en-us/vivox-unreal · positional channels: https://docs.unity.com/en-us/vivox-unreal/developer-guide/channels/positional-channels
-- LiveKit C++ SDK: https://docs.livekit.io/transport/sdk-platforms/cpp/ · selective subscription: https://docs.livekit.io/transport/media/subscribe/
-- Nakama Unreal SDK: https://heroiclabs.com/docs/nakama/client-libraries/unreal/
-- Colyseus native SDK (beta): https://docs.colyseus.io/getting-started/native-sdk
-- Photon Fusion for Unreal SDK downloads: https://www.photonengine.com/sdks
-- Full source register: [SOURCES.md](SOURCES.md)
+- Full register: [SOURCES.md](SOURCES.md)

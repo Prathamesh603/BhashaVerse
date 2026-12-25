@@ -1,45 +1,48 @@
 # System Architecture
 
 > Status: Architecture baseline · Research snapshot: 2026-12-25
-> Related: [TECH_STACK.md](TECH_STACK.md) · [AI_CONVERSATION_ARCHITECTURE.md](AI_CONVERSATION_ARCHITECTURE.md) · [MULTIPLAYER_ARCHITECTURE.md](MULTIPLAYER_ARCHITECTURE.md) · [DATABASE_DESIGN.md](DATABASE_DESIGN.md)
+> Related: [TECH_STACK.md](TECH_STACK.md) · [AI_CONVERSATION_ARCHITECTURE.md](AI_CONVERSATION_ARCHITECTURE.md) · [MULTIPLAYER_ARCHITECTURE.md](MULTIPLAYER_ARCHITECTURE.md) · [DEPLOYMENT_ARCHITECTURE.md](DEPLOYMENT_ARCHITECTURE.md)
 
 ## 1. Architecture at a Glance
 
-BhashaVerse has four planes, deliberately separated:
+BhashaVerse is a **browser-only web game** with four separated planes:
 
-| Plane | What it does | Real-time protocol | Authority |
+| Plane | What it does | Protocol | Authority |
 |---|---|---|---|
-| **Client experience** | Renders the city, captures microphone, plays audio, shows UI and captions | UE replication to zone server; HTTPS/WebSocket to platform | None; predicts locally and renders server-approved state |
-| **Gameplay** | Player movement, interaction ranges, NPC actors, doors, triggers, zone travel | UE UDP networking to dedicated zone servers | Zone server |
-| **Platform** | Identity, worlds, shards, seats, quests, progression, moderation, content registry, session tickets | HTTPS REST; internal HTTPS events | Platform service + PostgreSQL |
-| **Conversation** | Speech-to-text, NPC dialogue generation, text-to-speech, semantic quest evidence | WebSocket audio/control stream | AI gateway orchestrates vendors; quest engine validates evidence |
-| **Human voice** | Opt-in player-to-player positional audio | Vivox managed voice network | Voice vendor for media; platform for tokens and moderation actions |
+| **Browser client** | Renders the Three.js/WebGPU city, captures microphone, plays audio, shows DOM UI/captions | WSS to room server; WSS to AI gateway; HTTPS to platform; WebRTC to LiveKit | None; predicts locally and renders server-approved state |
+| **Realtime gameplay** | Player movement, interaction ranges, NPC actors, doors/portals, triggers, room state | Colyseus WSS to browser | Colyseus zone room (Node/TS) |
+| **Platform** | Identity, worlds, shards, seats, quests, progression, moderation, content registry, tickets | HTTPS REST + internal HTTPS | Platform service + PostgreSQL |
+| **Conversation** | STT, NPC dialogue, TTS, semantic quest evidence | WSS audio/control to client; HTTPS/WSS to vendors | AI gateway orchestrates; quest engine validates evidence |
+| **Human voice** | Opt-in player-to-player audio | LiveKit WebRTC | LiveKit SFU for media; platform for tokens/moderation |
 
-The most important boundary is that **game truth is not produced by an LLM**. AI produces speech, dialogue, and *candidate evidence*; deterministic platform code decides whether a quest step is complete, whether XP is granted, and what a player owns.
+Two boundaries are non-negotiable:
 
-A second important boundary is that **human voice never passes through the AI pipeline**. The two audio systems may be active at once, but they use different vendors, tokens, and transports.
+1. **Game truth is not produced by an LLM.** AI produces dialogue and *candidate evidence*; deterministic quest/room/platform code decides completion, XP, and permissions.
+2. **Human voice never passes through the AI pipeline.** LiveKit handles player voice; Sarvam-backed services handle AI NPC voice.
+
+The browser is treated as hostile. Every state-changing request is authorized and validated server-side.
 
 ## 2. Overall System Architecture
 
 ```mermaid
 flowchart TB
-    subgraph Client["Player client — Unreal Engine 5, Windows"]
-        UI["Menus · HUD · captions · settings"]
-        Char["Character · camera · interaction"]
-        World["Zone maps · streaming · environment"]
-        ConvClient["Conversation client · mic capture · playback · lipsync"]
-        VoiceClient["Human voice client"]
+    subgraph Browser["Browser — Three.js + WebGPU client"]
+        UI["DOM UI · HUD · captions"]
+        World["Three.js scene · asset streaming · Web Audio"]
+        Game["Input · predicted character · animation"]
+        AIClient["AI conversation client · mic capture · playback"]
+        VoiceClient["LiveKit client · human voice"]
     end
 
     subgraph Edge["Edge"]
-        CDN["CDN + object storage"]
-        Ingress["TLS ingress · API gateway · rate limiting"]
+        CDN["Static CDN<br/>app bundle · GLB/KTX2 chunks · audio"]
+        WAF["TLS · WAF · API gateway · rate limits"]
     end
 
-    subgraph Gameplay["Gameplay plane"]
-        ZS1["Zone server — railway station"]
-        ZS2["Zone server — other zones"]
-        Orch["Zone instance orchestrator"]
+    subgraph Realtime["Realtime plane — Node/TS"]
+        R1["Colyseus room<br/>station · shard 1"]
+        R2["Colyseus room<br/>other zone/shard"]
+        RRouter["Room registry · seat/ticket auth<br/>Redis presence"]
     end
 
     subgraph Platform["Platform plane — FastAPI modular monolith"]
@@ -47,609 +50,504 @@ flowchart TB
         Session["Identity · worlds · sessions · matchmaking"]
         Quest["Quest engine · progression · content"]
         Mod["Moderation · reports · voice tokens"]
-        GW["AI conversation gateway · WebSocket"]
-        AIOrch["AI orchestrator · context · evaluator · provider adapters"]
-        Workers["Async workers · evaluation · summaries · analytics"]
+        GW["AI gateway · WebSocket"]
+        AIOrch["AI orchestrator · context · evaluator · adapters"]
+        Workers["Workers · cleanup · rollups · summaries"]
     end
 
     subgraph Data["Data plane"]
         PG[("PostgreSQL")]
         Redis[("Redis")]
-        Obj[("Object storage")]
+        Obj[("Object storage<br/>private evidence/exports")]
     end
 
     subgraph External["External providers"]
-        Sarvam["Sarvam AI"]
-        AltAI["Secondary AI provider — later"]
-        Vivox["Vivox managed voice"]
+        Sarvam["Sarvam AI<br/>Saaras · 105B · Bulbul"]
+        AltAI["Secondary AI provider<br/>before public launch"]
+        LiveKit["LiveKit Cloud / SFU"]
     end
 
     subgraph Obs["Observability"]
-        OTel["OpenTelemetry · metrics · logs · traces · alerts"]
+        OTel["OpenTelemetry · metrics · logs · traces"]
     end
 
-    Client -->|"HTTPS: auth, world list, quests, tickets"| Ingress
-    Ingress --> API
-    Client -->|"UE UDP: movement, interaction, replication"| ZS1
-    Client -->|"UE UDP"| ZS2
-    Client -->|"WebSocket: audio + turns"| GW
-    Client <-->|"WebRTC/UDP voice"| Vivox
-    Client -->|"HTTPS: builds, patches"| CDN
+    Browser -->|"HTTPS: auth, worlds, sessions, quests"| WAF --> API
+    Browser -->|"WSS: Colyseus state sync + RPC"| R1
+    Browser -->|"WSS"| R2
+    Browser -->|"WSS: audio + turn control"| GW
+    Browser <-->|"WebRTC: human voice"| LiveKit
+    Browser -->|"HTTPS: app, GLB, KTX2, audio"| CDN
 
     API --> Session
     API --> Quest
     API --> Mod
+    API --> PG
+    API --> Redis
     Session --> PG
     Session --> Redis
     Quest --> PG
-    Mod --> PG
     GW --> AIOrch
     AIOrch --> Sarvam
     AIOrch -.-> AltAI
-    AIOrch -->|"evidence"| Quest
+    AIOrch -->|"candidate evidence"| Quest
+    GW --> PG
     Workers --> PG
     Workers --> Redis
 
-    ZS1 -->|"internal HTTPS events, status"| API
-    ZS2 --> API
-    Orch -->|"start / drain instances"| ZS1
-    Orch --> ZS2
-    Session -->|"allocate / reserve"| Orch
-    Mod -->|"kick / mute / token"| Vivox
-    API -->|"token minting"| Vivox
+    API -->|"reserve/ensure room, drain"| RRouter
+    RRouter --> R1
+    RRouter --> R2
+    R1 -->|"internal HTTPS events, presence"| API
+    R2 --> API
+    Mod -->|"tokens, remove/mute"| LiveKit
+    API -->|"room tokens"| LiveKit
+    AIOrch -->|"evidence, usage"| PG
 
     API --> OTel
-    ZS1 --> OTel
+    R1 --> OTel
+    R2 --> OTel
     GW --> OTel
     AIOrch --> OTel
-    Client -->|"telemetry"| OTel
-    Sarvam -.->|"vendor metrics"| OTel
-    Vivox -.-> OTel
+    Browser -->|"client telemetry, consent-aware"| OTel
+    Sarvam -.->|"provider metrics"| OTel
+    LiveKit -.->|"webhooks/metrics"| OTel
 ```
 
-### Notes on the diagram
+### Notes
 
-- The platform and AI orchestrator are **one deployable** at pilot. The diagram separates them conceptually because they scale and fail differently.
-- The zone server is authoritative for gameplay and validates its own session tickets. It talks to the platform for facts that must be durable: quest triggers, session status, presence, and moderation events.
-- The CDN serves client builds, patches, and static content. Large art is compiled into Unreal `.pak`/IoStore content; source art is not streamed directly from Fab or a stock site.
-- Observability is drawn as a side plane for readability; in practice every service exports through the OpenTelemetry SDK/collector.
+- Browser rendering is client-side. There are **no cloud GPU rendering servers** at pilot; the CDN serves the app and assets.
+- The realtime room server is a lightweight Node process, not a native game server. It does not render video or audio.
+- AI orchestrator and platform are one FastAPI deployment at pilot; they are drawn separately because they scale/fail differently. Workers may be a separate process/deployment from day one.
+- Object storage for private evidence is separate from the public/CDN asset bucket.
 
 ## 3. Component Architecture
 
-### 3.1 Client Architecture (UE5)
+### 3.1 Browser Client (Three.js + WebGPU)
 
-The client is split into Unreal modules with explicit responsibilities. Blueprints are allowed for content wiring, animation, UI composition, and environment setup; systems that touch networking, security, persistence, or protocol are C++.
+Use TypeScript modules with explicit boundaries. React/DOM handles menus, HUD, captions, forms, and settings; Three.js owns the 3D canvas and game loop. Do not render critical UI only inside the canvas.
 
 | Module | Responsibility | Must not do |
 |---|---|---|
-| `BhashaVerseCore` | Auth state, HTTP/WebSocket client, token refresh, settings, telemetry, content manifests | Hold provider API keys or make quest-authoritative decisions |
-| `BhashaVerseWorld` | Zone loading, streaming volumes, portals, doors, lighting/weather presets, spatial audio, NPC spawn points | Decide whether a server seat exists |
-| `BhashaVerseCharacter` | Player character, movement, camera, interaction trace, push-to-talk input, emotes | Trust the client for NPC proximity or quest completion |
-| `BhashaVerseServer` | Dedicated-server game mode, session ticket validation, player spawn, movement authority, NPC actor authority, event reporting | Render, play audio, or load client-only visual cells |
-| `BhashaVerseConversation` | Microphone capture, VAD/turn control, conversation WebSocket protocol, audio queue/playback, captions, lipsync driving | Generate NPC responses or bypass zone visibility checks |
-| `BhashaVerseVoice` | Human voice provider implementation, join/leave/mute, device changes, private channel calls | Process human voice through the AI gateway |
-| `BhashaVerseQuest` | Replicated quest markers, objective HUD, hints, completion presentation | Compute rewards; rewards come from the platform |
-| `BhashaVerseUI` | Login/onboarding, language and level selection, server browser, quest journal, settings, report dialogs | Directly modify game state |
-| `BhashaVerseSocial` | Party, friends, presence, block/mute lists, private room code flow | Store its own copy of social graph beyond cached state |
+| `app-shell` | Boot, auth state, routing between login/character/world UI, settings, feature flags, service worker/update prompt | Hold game truth or provider secrets |
+| `renderer` | WebGPURenderer/TSL setup, WebGL2 fallback, post-processing, color management, quality tiers, resize/visibility handling | Decide gameplay state |
+| `world` | Zone scene graph, GLB chunk loading, lighting, reflection/lightmaps, LODs, environment audio hooks | Load the whole city at once |
+| `assets` | Manifest loading, GLTF/KTX2/Meshopt/Draco loaders, cache, budgets, placeholder fallbacks, preload queue | Trust client files for rewards or answers |
+| `character` | Local player controller, camera, input, animation state, Rapier controller, prediction/interpolation | Send authoritative positions; server validates |
+| `net-room` | Colyseus client, auth/ticket join, schema listeners, RPC/event publishing, reconnect handling | Use WebSocket for AI or human voice |
+| `interaction` | Proximity prompt, raycast/LOS hint, `BeginInteraction` request, interaction state UI | Open an NPC conversation without the room's token |
+| `conversation-client` | Mic permission/capture (AudioWorklet), 16 kHz PCM framing, WSS protocol, sentence-chunk audio playback, captions, lipsync/gesture driver, barge-in flag | Generate replies or call Sarvam directly |
+| `human-voice` | LiveKit join/leave, mic publish, participant subscriptions, Web Audio positional panner, mute/block, speaking indicators | Route voice through AI gateway |
+| `quest-ui` | Quest journal, objectives, hints, debrief, completion notifications | Compute rewards/completion |
+| `social-ui` | Friends/party/private room UI, reports, blocks/mutes, account settings | Store an independent copy of social graph beyond cache |
+| `telemetry` | Consent-aware client errors/perf events, crash reporting, correlation IDs | Send tokens/audio/transcripts/PII |
 
-**Client state model:** a small client-side store holds `AuthState`, `WorldCatalog`, `SessionTicket`, `ZoneState`, `QuestViewModel`, `ConversationState`, and `VoiceState`. Server events update it; UI listens. Do not scatter network state across widgets.
+**Client state:** a small typed store holds `AuthState`, `WorldCatalog`, `SessionState`, `RoomState` (network/room), `QuestViewModel`, `ConversationState`, `VoiceState`, and `Settings`. Server events update the store; UI subscribes. The Three.js world reads the store/systems rather than React state.
 
-**Offline/poor-network behavior:** menus and saved content load without a live AI connection. Entering a world requires the platform; NPC conversation failure degrades to in-world retry/static lines. The client should never show an infinite spinner; each async flow has timeout, retry, and a visible error.
+**Browser/UX constraints:**
 
-### 3.2 3D World and Asset Management
+- WebGPU is used when available; `WebGPURenderer`'s WebGL2 fallback (or a clearly documented alternate renderer path) supports browsers without WebGPU at reduced quality. Run automated compatibility checks; do not assume all browsers behave identically.
+- Audio requires a user gesture to unlock `AudioContext`; onboarding naturally provides clicks/mic permission.
+- The game handles tab visibility/background throttling: pause or lower render/network rate appropriately, but room presence/voice rules must be explicit.
+- Network loss shows reconnect UI; the client never displays an infinite spinner. Each async flow has timeout/error states.
 
-- World definition files load at startup; zone maps are packaged Unreal maps. The client selects the map and streaming plan from the zone definition.
-- Zone exterior/intestines are split into streamed cells and sublevels. Major zone changes use a loading screen and a new server connection; sub-area changes inside a zone happen invisibly.
-- The **server map** for a zone is a lightweight `_Server` map containing collision proxies, navmesh, gameplay volumes, NPC spawn points, portals, and trigger logic. It does not reference large visual assets. This is the main memory saver for the fleet.
-- Full detail is in [GAME_WORLD_DESIGN.md](GAME_WORLD_DESIGN.md).
+### 3.2 Realtime Zone Room Server (Node.js + Colyseus)
 
-### 3.3 Player Movement System
+| Component | Responsibility |
+|---|---|
+| `room-on-auth` | Validates signed zone ticket (audience, expiry, one-time nonce via Redis/room cache), player/session binding, build/protocol version, sanctions cache, capacity |
+| `zone-room` | Colyseus room for one zone instance/shard: room state schema, tick loop, player join/leave, reconnect grace, room lifecycle |
+| `player-state` | Authoritative position/yaw/animation state, interaction state, nameplate fields; per-player input processing |
+| `physics` | Rapier world from static zone collider data; kinematic character controller for inputs; raycasts for line-of-sight/interaction range; triggers |
+| `npc-actors` | Role NPC presence, placement, schedule/idle state, busy state, interaction radius; attaches conversation session to player/NPC |
+| `world-state` | Doors, portals, seats, ticket machines, departure board state, zone triggers |
+| `events-out` | Authenticated internal events to platform: joined/left/disconnected, area entered, NPC interaction started/ended, triggers, violation/anomaly reports |
+| `lifecycle` | Health/heartbeat, capacity reporting, drain/kick commands, graceful shutdown, snapshot/resume not required for durable progress |
+| `telemetry` | OTel metrics/traces, room tick/patch size/CPU, reconnect events |
 
-- Use UE `ACharacter`/`UCharacterMovementComponent` with server-authoritative movement. The client predicts and sends moves; the server validates and replicates.
-- A zone server owns one `APlayerState`/pawn per connected player and runs at a target 30 Hz for movement/input handling (target, to benchmark). Remote pawns can replicate at a lower net update frequency; owner input remains responsive.
-- The client submits input, not positions. Server-side checks reject out-of-bounds locations, invalid velocity/teleports, and interactions outside a radius.
-- NPC actors can run simple schedules, waypoint movement, idle animation, and look-at behaviour on the server. Heavy animation runs on each client; only state and small parameters replicate.
-- Interaction begins with a server RPC `BeginInteraction(NpcActor)`; the server checks distance, line of sight, cooldown, and zone state before issuing a conversation token.
+Rooms are intentionally stateless with respect to durable progress: a restart loses only ephemeral positions/in-flight turns. Quest/XP/progression live in Postgres.
 
-### 3.4 Multiplayer Networking
+**Internal realtime API:** `/internal/v1/rooms/ensure`, `/reserve-seat`, `/drain`, `/kick`, `/health`, `/registry`. The platform's session service is the only caller with orchestration permission (mTLS/service auth).
 
-- Each zone instance is a UE dedicated server. The session service reserves a seat and returns a short-lived, signed ticket plus endpoint. The server validates the ticket locally against a public key and checks the one-time nonce in Redis (or an issued-ticket cache) before admitting the player.
-- UE replication handles movement, animations, interaction state, quest markers, and voice mute state. WebSocket is not used for gameplay state.
-- The session service chooses shards/instances; the zone server reports capacity, health, tick rate, player count, and events. See [MULTIPLAYER_ARCHITECTURE.md](MULTIPLAYER_ARCHITECTURE.md).
-- No player-hosted/listen servers in production. Listen servers are allowed only in local development.
+### 3.3 Platform Service (FastAPI Modular Monolith)
 
-### 3.5 Voice Communication
+Modules:
 
-- **Human voice:** opt-in, vendor-managed positional channels. Platform issues a scoped token after the player has entered a zone and accepted the voice settings. The zone server may provide position updates to the voice SDK on the client; the platform tracks moderation actions and channel membership.
-- **NPC voice:** not sent through Vivox. The AI gateway streams synthesized audio to the client over the conversation WebSocket, and the client plays it spatially. The two systems never share audio sessions, so an LLM outage cannot break player voice and a human-voice vendor issue cannot silence NPCs.
-- Full design and the vendor bake-off: [MULTIPLAYER_ARCHITECTURE.md](MULTIPLAYER_ARCHITECTURE.md#6-human-voice-architecture).
+- `identity` — accounts, identities, sessions/tokens, roles, consents, deletion/export.
+- `players` — profiles, languages/bands, settings, social graph (friends/blocks/party).
+- `worlds` — world/zone registry, shard directory, room instance registry.
+- `sessions` — enter/travel/reconnect/leave, seat reservation with realtime service, tickets, party placement.
+- `quests` — content registry, quest instances, evidence validation, completion.
+- `progression` — XP ledger, levels, badges, streaks, leaderboards.
+- `conversations` — conversation/turn metadata, context snapshots, usage.
+- `voice` — LiveKit token issuance, channels, moderation actions, webhooks.
+- `moderation` — reports, evidence, sanctions, audit.
+- `content` — schema validation, version activation, localization completeness, manifest.
+- `ai` — gateway, orchestrator, context assembler, evaluator, provider adapters, prompts, usage.
 
-### 3.6 NPC Interaction System
+Routes are thin. Modules own their tables and expose public service functions; no module reads another module's ORM models directly. In-process domain events/outbox at pilot.
 
-An NPC is composed of:
+### 3.4 AI Orchestration and Conversation Gateway
 
-| Part | Location | Contents |
-|---|---|---|
-| NPC definition | `content/npcs/*.yaml` | Stable ID, role, zone, persona, default languages, knowledge scope, voice persona per language, greeting lines, fallback lines, allowed tools, safety notes |
-| NPC actor | Zone server | Spawn point, schedule, interaction radius, animation state, current conversation session ID |
-| Quest binding | `content/quests/*.yaml` | Which NPC roles can satisfy which objectives; which facts they may know |
-| Conversation context | AI orchestrator | Persona + localized scene facts + relevant quest state + recent turns + player level |
-| Visual/audio presentation | Client | Nameplate, role icon, captions, voice playback, lipsync, gestures |
+- **Gateway (WSS):** authenticates conversation token issued via room's `BeginInteraction`; owns turn state machine, audio framing, quotas, timeouts, and backpressure.
+- **Context assembler:** bounded prompt from immutable NPC card, trusted scene facts, active quest objective context, level band, and recent transcript. No other players' data, no secrets, no hidden answer keys.
+- **Dialogue service:** streams `sarvam-105b-conversations` via `/v2/chat/completions`; sends tokens to client and sentence chunks to TTS; no tools/state mutation.
+- **Speech services:** Saaras v4 realtime STT and Bulbul v4 Flash TTS adapters, streaming and prewarming.
+- **Evaluator:** separate model call returning allow-listed facts; submits to quest engine with idempotency.
+- **Fallback controller:** circuit breakers, secondary provider (after integration), static lines/cache.
+- **Usage meter:** provider/model/units/latency/cost per turn; budgets/quotas.
 
-NPCs remain in character. A ticket clerk does not answer medical questions; they redirect or say they do not know. This is enforced by the prompt, knowledge scope, and tool permissions, and tested with an adversarial prompt suite.
+Detailed protocol: [AI_CONVERSATION_ARCHITECTURE.md](AI_CONVERSATION_ARCHITECTURE.md).
 
-### 3.7 AI Orchestration
+### 3.5 Quest Engine and Progression
 
-The AI orchestrator is a module inside the platform service initially. It owns:
+Quest definitions live in Git (`content/quests`) and are validated in CI. Quest instances/evidence/rewards are stored in PostgreSQL. Only the quest engine applies state transitions from (a) validated room events and (b) evaluator candidate facts. XP is an append-only ledger; Redis leaderboards are rebuildable. Full design: [QUEST_ENGINE.md](QUEST_ENGINE.md).
 
-- **Conversation gateway:** authenticates the client conversation token, maintains the WebSocket, sequences turns, enforces quotas/timeouts, handles barge-in.
-- **Context assembler:** builds a bounded per-turn prompt from immutable NPC definition, localized scene/NPC facts, current quest objective context, recent transcript, and player proficiency policy. It never includes other players' private data or provider secrets.
-- **Dialogue service:** calls the configured LLM provider with streaming, cancellation, timeouts, retries where safe, and usage accounting.
-- **Speech services:** STT and TTS adapters; manages streaming sessions, chunking, and cached greetings.
-- **Evaluator:** asynchronously (or in parallel) classifies player turns into allow-listed quest evidence with confidence and a short rationale; never mutates state directly.
-- **Usage/cost meter:** records provider, model, tokens/characters/seconds, and latency per turn/session.
-- **Fallback controller:** chooses a secondary adapter or static NPC lines based on error rate, latency, budget guard, and feature flags.
+### 3.6 Human Voice (LiveKit)
 
-Detailed turn protocol and provider contracts are in [AI_CONVERSATION_ARCHITECTURE.md](AI_CONVERSATION_ARCHITECTURE.md).
+- Client enables voice → calls `POST /v1/voice/token` with active session and mode (`proximity`, `party`, `private`, `private_room`).
+- Platform validates admission, consent, sanction, party/private membership, computes LiveKit room name from zone instance/party/private ID, mints a scoped JWT with publish/subscribe grants and participant identity, returns token + LiveKit URL + room name.
+- Client connects with LiveKit Web SDK, publishes mic, subscribes to allowed participant audio, and spatializes via Web Audio PannerNode using participant positions/nameplates. Client updates own position for others' panner calculations (via low-rate room state or LiveKit participant metadata—choose one and keep rate low).
+- LiveKit server APIs handle room admin (mute/remove participant, room metadata) for moderation and private-room hosts; webhooks update membership/audit.
+- Voice is independent of NPC AI audio; a LiveKit outage leaves rooms/NPC conversations running (and vice versa).
 
-### 3.8 Speech-to-Text
-
-- The client captures mono 16 kHz linear16 audio for NPC conversations. Push-to-talk is the MVP control; hands-free VAD is a later option with echo cancellation.
-- In the target pipeline, the gateway holds a Saaras v4 realtime WebSocket per active conversation and forwards audio frames; partial transcripts can drive "listening" UI, final transcripts end the turn.
-- `language_code`: use the target language locale (e.g., `kn-IN`) by default. Auto-detect (`auto`) may be used in diagnostic/onboarding flows, but quest evaluation uses the world's target language. `mode=transcribe` or `codemix` is a per-language setting; test both for Kannada/Marathi/Hindi.
-- Keyterm prompting can include scene-specific names (platform numbers, station name) after testing that it does not bias too strongly.
-- Raw audio is streamed to the provider for transcription. Retention is governed by vendor DPA and our settings; default policy is no storage of raw audio.
-- STT confidence/empty transcript handling: retry once, show "I didn't catch that", never pass empty/garbage text to the dialogue model as if understood.
-
-### 3.9 LLM Conversation Engine
-
-- Default model: `sarvam-105b-conversations` at `POST /v2/chat/completions` (OpenAI-compatible, streaming, 32K context, reasoning off).
-- The model receives only what it needs: a concise system policy, NPC persona, scene state, quest objectives relevant to this NPC, player level, and last N turns. Target far below the context limit; long sessions are summarized.
-- **Output shape:** natural spoken text for the NPC. Keep replies short (target 1–2 sentences, especially at L0/L1). The gateway splits streamed text into sentence/phrase chunks for TTS, starting audio before the full response is finished.
-- **Tools and side effects:** by default the dialogue model has no state-changing tools. If a scripted world action is needed (e.g., issuing a ticket), the server exposes a narrow validated endpoint/action the AI orchestrator may request only under allowed conditions; the quest engine and zone server remain authoritative. Do not give the model direct database or arbitrary tool access.
-- **Evaluator model:** separate call, preferably `sarvam-105b` with structured output or a cheap secondary model, prompts designed for evidence extraction. The evaluator does not write quest state.
-- **Memory:** conversation transcript is short-term per NPC/player session. A compact summary can persist for continuity within a session. Cross-session NPC memory is out of MVP scope.
-
-### 3.10 Text-to-Speech
-
-- Default: `bulbul:v4-flash`, with a voice persona pinned per NPC per language. Audition voices in every launch language; do not assume a voice works equally well across languages.
-- Use **HTTP streaming** when the text is ready in one piece, or **WebSocket** when it arrives incrementally from the LLM. Prefer sentence-chunked synthesis so first audio is fast and barge-in can cancel the remainder.
-- Indic text must be in native script for best quality. Prompts ask the model for native script; post-processing normalizes whitespace, removes stage directions/markdown, and protects against empty output.
-- Cache pre-synthesized greetings, common instructions, retries, and static fallback lines. Cache is keyed by model+voice+language+pace+text hash and stored in object storage/CDN or local cache, with a versioned invalidation path.
-- NPC playback uses spatial attenuation, subtitles, and lipsync. TTS output is never stored as a permanent user recording.
-
-### 3.11 Quest Engine
-
-- Data definitions in `content/quests` are validated at CI and loaded by the platform's content registry.
-- Quest instances live in PostgreSQL. State transitions happen only in the quest engine, driven by (a) deterministic gameplay events from the zone server, and (b) evaluated evidence from conversation turns.
-- Facts are allow-listed per quest/objective, typed, and have confidence thresholds. The engine re-checks prerequisites, NPC role, language, quest version, and duplicate/idempotency keys.
-- Friends/parties have individual quest instances by default. Shared quest objectives are a later feature; do not let one player's conversation complete another's personal evidence without an explicit rule.
-- Full design: [QUEST_ENGINE.md](QUEST_ENGINE.md).
-
-### 3.12 User Management
-
-- Identity service handles guest accounts, OIDC/email OTP (final provider TBD), token issuance/refresh, account linking, and deletion/export requests.
-- Access tokens are short-lived JWTs; refresh tokens rotate and are stored hashed. Platform roles (`player`, `support`, `moderator`, `admin`) are separate from game progression.
-- Account state includes display name, locale, target languages, learning bands, consent flags, block/mute lists, and entitlements.
-- Game clients never receive other players' emails, billing identifiers, or private profile fields. Public profiles show display name, avatar, and opt-in badges only.
-
-### 3.13 Progression System
-
-- XP is a ledger, not a mutable counter. Each award has a unique idempotency key, rule version, source, amount, and timestamp; the player's balance is derived or cached with the ledger as truth.
-- Progression modules subscribe to domain events (`quest.completed`, `objective.completed`, `streak.credited`, `community.helped`). They compute awards using versioned rules and write ledger entries in the same transaction as the source event when possible.
-- Achievements and streaks are separate ledgers. Leaderboards are Redis sorted sets rebuilt from durable data; Redis loss is recoverable.
-- Rewards never affect whether a quest can be evaluated fairly. Cosmetics and titles are the safest first unlocks.
-
-### 3.14 Persistence Layer
-
-| Data | Store | Pattern |
-|---|---|---|
-| Users, profiles, consents, entitlements | PostgreSQL | Transactional; soft-delete/anonymization jobs |
-| World/zone definitions, NPC/quest definitions | Git + content registry; snapshot metadata in Postgres | Versioned files; platform loads validated content |
-| Shards/instances, seats, presence | Redis + Postgres instance records | Redis TTL for ephemeral; Postgres for allocation/audit history |
-| Session tickets, nonces | Redis with TTL | One-time use; short expiry |
-| Quest instances, objectives, evidence | PostgreSQL | JSONB for evidence; unique constraints for idempotency |
-| Progression ledger, achievements, streaks | PostgreSQL | Append-only; unique source keys |
-| Conversation metadata, turn text summaries | PostgreSQL | Raw audio not stored by default; transcript retention configurable |
-| Optional reported audio/evidence | Object storage + metadata row | Encrypted, short retention, access-audited, legal hold where required |
-| Caches, common TTS audio, static content | Redis/object storage/CDN | Versioned keys |
-| Analytics events | Append-only event stream or warehouse later | Pseudonymized; not used to enforce gameplay |
-
-### 3.15 Monitoring and Infrastructure
-
-- OpenTelemetry traces span HTTP/WebSocket requests and internal calls: one conversation turn trace contains STT → LLM → TTS spans, provider latency, token counts, and quest evidence submission.
-- Metrics: zone tick time, player count, joins/leaves, disconnects, reconnect success, network RTT/jitter proxies, conversation first-audio latency, provider errors/timeouts, queue depth, AI spend per minute, moderation backlog.
-- Logs are structured JSON, with PII minimized. Never log raw API keys or full audio payloads.
-- Alerts: provider error-rate spikes, first-audio p95 breach, zone server unhealthy, ticket validation failures, payment/entitlement issues, moderation backlog, spend anomaly.
-- Infrastructure details and scaling triggers are in [DEPLOYMENT_ARCHITECTURE.md](DEPLOYMENT_ARCHITECTURE.md).
+Full design: [MULTIPLAYER_ARCHITECTURE.md](MULTIPLAYER_ARCHITECTURE.md).
 
 ## 4. Communication Patterns
 
 | From → To | Protocol | Payload | Sync/async | Auth |
 |---|---|---|---|---|
-| Client → Platform | HTTPS REST/JSON | Auth, world catalog, enter/travel/reconnect, quests, reports, tokens | Sync request/response | User bearer token; refresh cookie/rotation |
-| Client → AI gateway | WSS | Binary audio frames + JSON turn/control events | Bi-directional streaming | Short-lived conversation token scoped to player + NPC + zone |
-| Client ↔ Zone server | UE UDP replication/RPC | Movement, interaction, actor state, quest markers | Real-time | Zone session ticket + server validation |
-| Client ↔ Voice vendor | Vendor realtime (WebRTC/UDP) | Human audio | Real-time | Vendor token minted by platform |
-| Zone server → Platform | Internal HTTPS | Presence, interaction starts, deterministic quest triggers, player disconnect | Async event + request/response | mTLS or service token; source allow-list |
-| Platform → Zone server | Internal HTTPS | Drain, kick, config update, instance status query | Request/response | mTLS/service token; signed command with expiry |
-| Session service → Orchestrator | Internal HTTPS/queue | Allocate, reserve, drain instance | Async accepted + poll/callback | Service identity; idempotency key |
-| AI orchestrator → Sarvam | HTTPS / WSS | Audio, prompts, TTS text | Streaming | Provider key from secret manager; egress-only |
-| AI orchestrator → Quest engine | In-process or internal HTTPS | Evidence batch | Async or sync with idempotency | Internal service identity; schema validation |
-| Services → Observability | OTLP | Traces, metrics, logs | Async | Network-restricted collector |
-| Services → Data stores | Native protocols | SQL, Redis commands, object PUT/GET | Mixed | Least-privilege credentials, TLS, private network |
+| Browser → Platform | HTTPS REST | Auth, worlds, sessions, quests, reports, tokens | Request/response | Access token; refresh token rotation |
+| Browser ↔ Room server | WSS (Colyseus) | Schema state patches, input RPCs, interactions, chat/events | Real-time bi-directional | Zone ticket in join/auth; room session |
+| Browser ↔ AI gateway | WSS | Binary mic PCM + JSON turn/control, text deltas, audio chunks | Streaming | Short-lived conversation token bound to player+NPC+zone |
+| Browser ↔ LiveKit | WebRTC (signaling + media) | Human voice | Real-time | LiveKit JWT room token |
+| Browser ← CDN | HTTPS | App bundle, GLB/KTX2/audio chunks, manifests | Request/response + cache | Public immutable content; integrity hashes |
+| Room server → Platform | Internal HTTPS | Room heartbeat/status, player join/leave/disconnect, area/interaction/trigger events | Async events/request | Service identity/mTLS; per-room credentials |
+| Platform → Room service | Internal HTTPS | Reserve/ensure room, drain, kick, config | Request/response + idempotency | Service identity/mTLS |
+| Room server → AI gateway | Internal HTTPS | Open/close conversation after validated interaction | Request/response | Service identity; no public exposure |
+| Platform ↔ LiveKit | HTTPS | Access token generation, admin APIs, webhooks | Request/response | LiveKit API key/secret server-side; signed webhooks |
+| AI orchestrator → Sarvam/Alt | HTTPS/WSS | Audio, prompts, TTS text | Streaming | Provider key from secret manager; egress-only |
+| Services → Data | Native | SQL, Redis, S3 | Mixed | Least-privilege credentials, TLS |
+| Services → OTel | OTLP | Traces/metrics/logs | Async | Private collector/auth |
 
-### Delivery guarantees
+### Delivery semantics
 
-- Gameplay RPCs are **at-most-once** by default; anything that grants a reward or consumes currency must use an idempotency key and a server-side confirmation/ledger.
-- Quest evidence submission is **at-least-once** from the gateway and **idempotent** in the quest engine. A duplicate turn/evidence ID cannot advance a quest twice.
-- Provider requests are not blindly retried on timeouts after partial audio has been emitted; the gateway cancels the turn and uses a controlled fallback/retry policy.
-- Internal events have `event_id`, `occurred_at`, `schema_version`, `correlation_id`, and `causation_id`.
+- Room state patches are ordered per room/connection; client RPCs carry request IDs; interaction RPCs are acknowledged/retried carefully with server-side idempotency.
+- Quest evidence submission is at-least-once from gateway, idempotent by `turn_id`; room events idempotent by `event_id`.
+- Room events to platform may be buffered briefly during platform hiccups, but durable quest completion requires platform acceptance. The room never awards XP locally.
+- Provider calls are not blindly retried after partial audio has been emitted; cancel and use controlled retry/fallback.
+- Internal events include `event_id`, `occurred_at`, `schema_version`, `correlation_id`, `causation_id`.
 
 ## 5. Key Lifecycles
 
-### 5.1 Client-to-Server Communication
+### 5.1 Enter World and Reconnect
 
 ```mermaid
 sequenceDiagram
     autonumber
-    participant C as Player client
+    participant B as Browser client
     participant P as Platform API
     participant S as Session service
-    participant Z as Zone server
-    participant A as AI gateway
-    participant V as Voice vendor
+    participant R as Realtime service
+    participant Room as Colyseus zone room
+    participant V as LiveKit
 
-    C->>P: HTTPS login + profile + target language
-    P-->>C: access token, worlds, shards
-    C->>P: POST /sessions/enter {world, zone, party?}
-    P->>S: choose shard + reserve seat
-    S-->>P: instance endpoint + seat reservation
-    P-->>C: zone ticket + server endpoint + expiry
-    C->>Z: connect (UE networking) + present ticket
-    Z->>Z: validate signature, audience, nonce, capacity
-    Z-->>C: accept, load zone, spawn player
-    C->>P: request human voice token (opt-in)
-    P-->>C: scoped Vivox token
-    C<->>V: join positional voice channel
-    Z->>P: presence + interaction + trigger events
-    C->>Z: BeginInteraction(npcActorId)
-    Z-->>C: conversation token + gateway URL
-    C<->>A: WSS audio + turn events
-    A->>P: evidence + usage records
-    C->>P: leave / travel / reconnect requests
+    B->>P: POST /v1/sessions/enter {world, zone, mode, party?}
+    P->>S: select shard/room + reserve seat
+    S->>R: ensure room / reserve seat (idempotent)
+    R-->>S: roomId, endpoint, instanceId
+    S->>S: issue signed zone ticket + reconnect token
+    S-->>P: session + ticket
+    P-->>B: endpoint, roomId, ticket, expiresAt
+    B->>Room: WSS joinById(roomId, ticket)
+    Room->>Room: onAuth: verify ticket audience/expiry/nonce/capacity/sanctions
+    Room-->>B: joined, room schema + own player state
+    Room->>P: internal player.joined event
+    B->>P: POST /v1/voice/token (opt-in)
+    P-->>B: LiveKit JWT + room name/url
+    B↔V: WebRTC join, publish mic, subscribe audio
+    Note over B,Room: Player moves/interacts via WSS input/RPCs
+
+    alt disconnect
+        Room->>P: player.disconnected; start grace window
+        B->>P: POST /v1/sessions/{id}/reconnect with reconnect token
+        P->>S: verify owner + room still available
+        S->>R: reserve same seat (or alternative)
+        S-->>B: new ticket + same/new roomId
+        B->>Room: WSS rejoin with ticket
+        Room->>Room: restore pawn within grace or spawn safely
+    end
 ```
 
-### 5.2 NPC Voice Conversation Lifecycle
+### 5.2 NPC Conversation Lifecycle
 
-The required pipeline is:
-
-**Microphone → audio capture → Saaras (STT) → conversation context → Sarvam 105B → Bulbul (TTS) → audio playback → NPC response animation.**
-
-Quest state and NPC context enter at the context-assembly stage and at evaluation time. The diagram shows the target streaming path; the MVP can start with a simpler push-to-talk turn (record → STT → LLM → TTS) behind the same protocol.
+Required pipeline: **mic → Web Audio capture → Saaras STT → context + Sarvam 105B conversations → Bulbul TTS → Web Audio playback → NPC animation/lipsync**.
 
 ```mermaid
 sequenceDiagram
     autonumber
-    participant C as Player client
-    participant Z as Zone server
+    participant B as Browser client
+    participant Z as Colyseus room
     participant G as AI gateway
-    participant STT as Saaras v4 realtime STT
-    participant CTX as Context + quest snapshot
-    participant LLM as Sarvam 105B conversations
-    participant EV as Quest evaluator
+    participant STT as Saaras v4 STT
+    participant C as Context assembler
+    participant L as Sarvam 105B conversations
+    participant E as Evaluator
     participant Q as Quest engine
-    participant TTS as Bulbul v4 Flash
-    participant P as PostgreSQL
+    participant T as Bulbul v4 Flash
+    participant DB as PostgreSQL
 
-    C->>Z: BeginInteraction(npcActorId)
-    Z->>Z: check distance, line of sight, NPC availability, cooldown
-    Z->>G: OpenConversation(playerId, npcActorId, zoneInstanceId)
-    G->>Q: GetQuestContext(playerId, npcDefinitionId, zone)
-    Q-->>G: active quest, objective state, allowed facts
-    G->>G: load NPC definition, language, band, persona, static lines
-    G-->>Z: conversationId + token + WSS URL
-    Z-->>C: interaction accepted + conversation token
+    B->>Z: rpc BeginInteraction(npcActorId)
+    Z->>Z: validate distance, LOS, NPC availability, cooldown
+    Z->>G: POST /internal/v1/conversations {player, session, zoneInstance, npc}
+    G->>Q: get active quest/objective context (minimal)
+    Q-->>G: active objective facts/context
+    G-->>Z: conversationId + token + wsUrl
+    Z-->>B: conversation token + wsUrl + npc metadata
 
-    C->>G: WSS connect + conversation token
-    C->>G: mic PCM frames (16 kHz mono linear16) + speech_start
-    G->>STT: realtime session: target locale, codemix mode, keyterms
-    STT-->>G: transcript.partial events
-    G-->>C: listening / partial caption state
+    B->>G: WSS connect + token
+    B->>G: speech.start + PCM frames (16kHz mono linear16)
+    G->>STT: realtime session: target locale, codemix, keyterms
+    STT-->>G: transcript.partial
+    G-->>B: listening / partial captions
+    B->>G: speech.end
     STT-->>G: transcript.final
-    G->>CTX: assemble turn context
-    CTX-->>G: system policy + NPC persona + scene facts + quest state + recent turns + user text
-    G->>LLM: POST /v2/chat/completions stream=true
-    LLM-->>G: response tokens (SSE)
-    G->>TTS: synthesize sentence chunks (HTTP stream or WebSocket)
-    TTS-->>G: audio chunks
-    G-->>C: text deltas + audio chunks
-    C->>C: play spatial audio, captions, lipsync, gesture state
-    C-->>G: playback started / playback finished / barge-in cancel
+    G->>C: assemble context (NPC card + scene + quest + band + recent turns)
+    C-->>G: prompt
+    G->>L: POST /v2/chat/completions stream=true
+    L-->>G: text deltas
+    G->>T: synthesize sentence chunks (HTTP/WS streaming)
+    T-->>G: audio chunks
+    G-->>B: npc.text.delta + binary audio chunks
+    B->>B: Web Audio spatial playback + captions + lipsync/gesture
 
-    par Evidence evaluation (after final transcript, can run in parallel)
-        G->>EV: evaluate(player turn + NPC reply + objective rubric)
-        EV-->>G: allow-listed facts + confidence + rationale
-        G->>Q: SubmitEvidence(conversationId, turnId, evidence)
-        Q->>P: validate prerequisites + idempotency, update quest state
-        Q-->>G: accepted / rejected / objective completed
-        Q-->>C: quest progress event (via platform push/poll)
+    par Evidence evaluation
+        G->>E: evaluate (final transcript + prompt/version + allowed facts)
+        E-->>G: candidate facts + confidence + rationale
+        G->>Q: SubmitEvidence(turnId, facts)
+        Q->>DB: validate idempotency/role/source/threshold; update objectives
+        Q-->>B: quest progress (push/poll)
     end
 
-    opt Player interrupts NPC
-        C->>G: barge_in(turnId)
-        G->>LLM: cancel stream
-        G->>TTS: cancel / close audio stream
-        G-->>C: flush NPC audio, listening state
-    end
-
-    C->>Z: EndInteraction (walk away, ESC, or timeout)
-    Z->>G: CloseConversation(conversationId)
-    G-->>C: session closed
+    B->>Z: rpc EndInteraction / walk away / timeout
+    Z->>G: close conversation
+    Note over G,STT: Cancel provider streams on close/error/barge-in
 ```
 
-**Design rules shown here:**
+**Rules shown:** room validates proximity/LOS before issuing token; gateway validates token again; prompt contains only scoped context; dialogue has no tools/DB; evaluator returns only allow-listed facts; quest engine decides state; TTS/audio streams while evidence evaluates in parallel.
 
-- `BeginInteraction` is validated by the zone server, not the client. A modified client cannot open a conversation with an NPC across the station.
-- The context assembler includes **NCP persona + scene facts + current quest objective state + allowed facts + learner band**. It does not reveal hidden answer keys wholesale; it gives the NPC only what that role would know.
-- The dialogue model's output is speech, not state. The evaluator output is **evidence**, not state. The quest engine applies the state transition.
-- Provider latency and cost are recorded per stage (STT, LLM, TTS) per turn.
-- NPC animation is driven from the client's audio playback state (start, viseme/amplitude, stop). It does not wait for the quest evaluator.
-
-### 5.3 Multiplayer Connection Lifecycle
+### 5.3 Multiplayer Join/Travel Lifecycle
 
 ```mermaid
 sequenceDiagram
     autonumber
-    participant C as Player client
-    participant P as Platform API
-    participant S as Session service
-    participant R as Redis
-    participant D as PostgreSQL
-    participant O as Zone orchestrator
-    participant Z as Zone server
-    participant V as Voice vendor
+    participant B as Browser client
+    participant P as Platform API/Session
+    participant R as Realtime service/registry
+    participant R1 as Source Colyseus room
+    participant R2 as Destination room
+    participant Redis as Redis
+    participant DB as PostgreSQL
 
-    C->>P: enter world/zone (or travel/reconnect)
-    P->>S: SelectInstance(world, zone, party, region)
-    S->>R: read live instance capacity + soft caps
-    alt no warm instance with capacity
-        S->>O: allocate zone instance
-        O->>Z: start server process with zone map
-        Z-->>O: ready + instanceId + endpoint
-        O-->>S: allocated
+    B->>P: POST /v1/sessions/{id}/travel {portalId}
+    P->>R: reserve seat in destination room (idempotent)
+    R->>Redis: capacity check + reservation
+    alt destination full/unhealthy
+        R-->>P: unavailable/full
+        P-->>B: 409 error; source room unchanged
+    else reserved
+        P->>DB: record travel request
+        P-->>B: destination roomId/endpoint/ticket + loading info
+        B->>B: show loading screen; stop input; leave voice
+        B->>R1: graceful leave / travel handoff
+        R1->>P: player left (travel)
+        B->>B: load destination zone manifest + chunks from CDN
+        B->>R2: WSS join with ticket
+        R2->>R2: onAuth + capacity + spawn at portal arrival
+        B->>P: POST /v1/voice/token if voice enabled
+        P-->>B: new LiveKit token for destination room
     end
-    S->>R: reserve seat (TTL, playerId, instanceId)
-    S->>D: write session/travel audit row
-    S-->>P: ticket grant (signed, short TTL, one-time nonce)
-    P-->>C: zone ticket + endpoint + expiry
-    C->>Z: open UE connection + ticket
-    Z->>Z: verify signing key/audience/expiry
-    Z->>R: consume one-time nonce
-    Z->>Z: check instance capacity + ban/sanction cache
-    Z-->>C: admit + spawn/reconnect existing pawn
-    Z->>P: player joined event
-    C->>P: request human voice token (opt-in)
-    P-->>C: scoped voice token
-    C<->>V: join voice channel, publish mic, subscribe spatially
-    loop presence
-        Z->>P: zone status + player count + tick metrics
-        C->>P: API heartbeat only for lobby/queue (not movement)
-    end
-    alt network loss
-        Z->>P: player disconnected (grace window starts)
-        C->>P: POST reconnect + previous session proof
-        P->>S: reserve same instance seat
-        S-->>P: reconnect ticket
-        P-->>C: endpoint + ticket
-        C->>Z: reconnect + ticket
-        Z-->>C: restore pawn within grace window
-    end
-    C->>P: leave zone
-    Z->>P: player_left; persist session end
 ```
 
-### 5.4 Quest Execution Lifecycle
+### 5.4 Quest Lifecycle
 
 ```mermaid
 sequenceDiagram
     autonumber
-    participant C as Player client
-    participant P as Platform API
+    participant B as Browser
+    participant P as Platform/Quest API
     participant Q as Quest engine
-    participant Z as Zone server
+    participant Z as Colyseus room
     participant G as AI gateway
     participant E as Evaluator
-    participant D as PostgreSQL
-    participant XP as Progression
+    participant DB as PostgreSQL
+    participant Pro as Progression
 
-    C->>P: GET available quests (zone, language, band)
-    P-->>C: quest cards + recommended order
-    C->>P: POST accept quest
-    P->>Q: CreateInstance(player, questId, language, band, seed)
-    Q->>D: insert quest_instance, objectives, base facts
-    Q-->>C: quest view + current objective + hints
-    Z->>P: player entered zone; load active quest markers
-
-    alt deterministic world action
-        C->>Z: reach platform 3 / enter trigger
-        Z->>P: internal event arrived_at_platform_3
-        P->>Q: ApplyWorldEvent(eventId, playerId, fact)
-        Q->>D: validate + idempotent insert evidence/fact
+    B->>P: POST /v1/quests/{id}/instances
+    P->>Q: validate prereqs/band/language; create instance + seed params
+    Q->>DB: insert quest/objective instances
+    Q-->>B: quest view + objectives
+    Z->>P: load active quest markers (room restart/sync)
+    alt world action
+        B->>Z: reach area/trigger or interact with object
+        Z->>P: internal world event (idempotent)
+        P->>Q: apply event
     else spoken objective
-        C->>Z: BeginInteraction(ticket clerk)
-        Z-->>C: conversation token (see NPC lifecycle)
-        C->>G: speak + receive NPC reply
-        G->>E: evaluate turn against objective rubric
-        E-->>G: candidate facts + confidence
-        G->>Q: SubmitEvidence(turnId, candidates)
-        Q->>D: validate allow-list, confidence, role, version
-        Q->>D: advance objective if required facts satisfied
+        B->>Z: BeginInteraction + speak to NPC
+        Z-->>B: conversation token
+        B->>G: audio/turn
+        G->>E: evaluate allowed facts
+        E-->>G: facts
+        G->>Q: submit evidence (turnId)
     end
-
-    Q->>Q: evaluate completion conditions
+    Q->>DB: validate and apply evidence/event in one transaction
     alt quest complete
-        Q->>D: mark completed, write reward event
-        Q->>XP: award XP (idempotency key = questInstanceId + ruleVersion)
-        XP->>D: append ledger + update cached totals
-        Q-->>C: quest.completed + rewards + debrief
-    else still in progress
-        Q-->>C: objective progress + updated hint
+        Q->>DB: mark completed + reward events
+        Q->>Pro: award XP/badges (idempotent ledger)
+        Pro->>DB: append ledger
+        Q-->>B: quest.completed + debrief
+    else progress
+        Q-->>B: objective progress
     end
 ```
 
-### 5.5 World Loading and Streaming Lifecycle
+### 5.5 World Loading and Streaming
 
 ```mermaid
 sequenceDiagram
     autonumber
-    participant C as Player client
-    participant P as Platform API / Session
-    participant CDN as CDN + local pak
-    participant Z1 as Source zone server
-    participant Z2 as Destination zone server
+    participant B as Browser
+    participant CDN as CDN
+    participant P as Platform
+    participant R as Colyseus room
 
-    Note over C: Already in railway station zone
-    C->>C: player approaches platform hall
-    C->>C: World Partition streams nearby cells; level streaming loads interior sublevel
-    C->>CDN: request optional preload bundle for platform-hall detail
-    CDN-->>C: assets (cached, signed)
-    C->>C: HLOD replaces distant city; occlusion culling hides occluded rooms
-    Note over C: player walks through portal to another major zone
-    C->>P: POST travel {targetPortalId, partyId?}
-    P->>P: reserve seats in destination instance
-    P-->>C: loading-screen data + destination ticket + endpoint
-    C->>C: show loading screen; stop input; leave voice channel
-    C->>Z1: graceful disconnect / travel handoff
-    C->>CDN: load destination map + required bundles (local cache first)
-    C->>Z2: connect with destination ticket
-    Z2-->>C: admit, spawn at portal arrival point, replicate zone state
-    C->>C: hide loading screen; resume streaming + voice opt-in
-    Z2->>P: player joined, zone presence
+    B->>P: enter world/zone (or select world)
+    P-->>B: session + zone manifest URL
+    B->>CDN: fetch zone manifest (chunks, LODs, audio, hashes)
+    CDN-->>B: manifest
+    B->>CDN: fetch boot chunk (station shell/forecourt) + shared textures/models
+    CDN-->>B: GLB/KTX2/audio chunks (cached immutable)
+    B->>B: build scene; load collider map; start render loop
+    B->>R: join room; receive other players/room state
+    Note over B: Player moves near area boundary
+    B->>CDN: prefetch next chunk when within prefetch radius
+    CDN-->>B: next GLB/KTX2 chunk
+    B->>B: swap high-detail chunk; drop distant nonessential chunk from scene
+    Note over B: Railings/trigger data remain loaded from collider map
 ```
 
-Server-side equivalent: each zone server runs a lightweight `_Server` map, not the visual map. Major zone changes are explicit server connections; within a zone, server-side gameplay volumes are small enough to stay loaded. See [GAME_WORLD_DESIGN.md](GAME_WORLD_DESIGN.md).
-
-### 5.6 Deployment Architecture
+### 5.6 Deployment Shape
 
 ```mermaid
 flowchart TB
     subgraph Users["Players"]
-        PC["Windows UE5 clients"]
+        Browser["Desktop browsers<br/>WebGPU / WebGL2 fallback"]
     end
 
-    subgraph Edge["Global edge / India region"]
-        DNS["DNS + TLS"]
-        WAF["API gateway / WAF / rate limits"]
-        CDN["CDN + object storage<br/>builds, patches, optional audio evidence"]
+    subgraph Edge["Edge"]
+        CDN["CDN<br/>app + assets + audio"]
+        WAF["TLS/WAF/API gateway"]
     end
 
-    subgraph App["Platform region — India"]
-        API1["Platform container A<br/>REST + AI gateway"]
-        API2["Platform container B<br/>REST + AI gateway"]
-        WORK["Worker containers<br/>evaluations, summaries, moderation jobs"]
-        PG[("Managed PostgreSQL<br/>primary + PITR backup")]
-        REDIS[("Managed Redis<br/>HA")]
+    subgraph India["India region"]
+        API["Platform containers<br/>FastAPI API + AI gateway"]
+        Worker["Workers<br/>evals, cleanup, rollups"]
+        RT["Realtime containers<br/>Colyseus rooms"]
+        PG[("Managed PostgreSQL HA")]
+        Redis[("Managed Redis HA")]
+        Obj[("Private object storage")]
     end
 
-    subgraph Game["Game server fleet — India"]
-        ZA["Zone server pool A<br/>railway station"]
-        ZB["Zone server pool B<br/>other zones"]
-        AGONES["Orchestrator<br/>manual scripts → Agones later"]
+    subgraph External["External services"]
+        Sarvam["Sarvam AI"]
+        Alt["Secondary AI"]
+        LK["LiveKit Cloud / SFU"]
     end
 
-    subgraph Vendor["Vendor cloud"]
-        SARVAM["Sarvam AI"]
-        VIVOX["Vivox voice network"]
-        ALT["Secondary AI provider — later"]
+    subgraph Ops["Ops"]
+        OTel["OTel Collector"]
+        Obs["Metrics/logs/traces/alerts"]
+        Secret["Secret manager"]
+        CI["CI/CD"]
     end
 
-    subgraph Ops["Operations"]
-        OTEL["OTel Collector"]
-        OBS["Metrics · logs · traces · dashboards · alerts"]
-        SECRET["Secret manager"]
-        CI["CI/CD + artifact registry"]
-    end
-
-    PC --> DNS --> WAF --> API1
-    WAF --> API2
-    PC --> CDN
-    PC <-->|"UE UDP"| ZA
-    PC <-->|"UE UDP"| ZB
-    PC <-->|"voice"| VIVOX
-    PC <-->|"WSS audio"| API1
-    PC <-->|"WSS audio"| API2
-    API1 --> PG
-    API2 --> PG
-    API1 --> REDIS
-    API2 --> REDIS
-    WORK --> PG
-    WORK --> REDIS
-    API1 --> SARVAM
-    API2 --> SARVAM
-    API1 -.-> ALT
-    API1 --> VIVOX
-    API1 -->|"allocate / drain"| AGONES --> ZA
-    AGONES --> ZB
-    ZA --> WAF
-    ZB --> WAF
-    API1 --> OTEL
-    API2 --> OTEL
-    WORK --> OTEL
-    ZA --> OTEL
-    ZB --> OTEL
-    OTEL --> OBS
-    SECRET -.-> API1
-    SECRET -.-> WORK
-    SECRET -.-> AGONES
-    CI -.-> API1
-    CI -.-> ZA
+    Browser --> CDN
+    Browser --> WAF --> API
+    Browser <-->|"WSS"| RT
+    Browser <-->|"WSS AI audio"| API
+    Browser <-->|"WebRTC"| LK
+    API --> PG
+    API --> Redis
+    API --> Obj
+    API --> Sarvam
+    API -.-> Alt
+    API --> LK
+    Worker --> PG
+    Worker --> Redis
+    RT --> Redis
+    RT --> API
+    API --> RT
+    API --> OTel
+    RT --> OTel
+    Worker --> OTel
+    OTel --> Obs
+    Secret -.-> API
+    Secret -.-> RT
+    CI -.-> API
+    CI -.-> RT
 ```
 
-For pilot, `API1/API2`, `WORK`, `ZA/ZB`, and orchestrator may run on one or two VMs/containers. The diagram shows the first horizontal-scaling shape, not a requirement to provision all boxes on day one.
+Details and sizing/cost: [DEPLOYMENT_ARCHITECTURE.md](DEPLOYMENT_ARCHITECTURE.md).
 
 ## 6. Repository Architecture
-
-The repository is a **polyglot monorepo**: one Unreal project, one Python service, shared contracts and content. Unreal binary assets need Git LFS (or a closely integrated art version-control workflow) and large packs should not be committed blindly; see the binary-asset policy in `ASSET_STRATEGY.md`.
 
 ```text
 bhashaverse/
 ├── README.md
 ├── .gitignore
-├── .gitattributes                 # Git LFS rules for .uasset, .umap, .png, .wav, etc.
-├── docs/                          # This documentation set + ADRs + runbooks
-│   └── adr/                       # One decision record per accepted ADR (optional split)
+├── .editorconfig
+├── docs/
+│   └── adr/                       # Optional split ADR files; summary in ARCHITECTURE_DECISIONS.md
 ├── apps/
-│   └── game/                      # Unreal Engine 5 project
-│       ├── BhashaVerse.uproject
-│       ├── Config/                # DefaultEngine, DefaultGame, input, network, platform settings
-│       ├── Source/
-│       │   ├── BhashaVerse/       # Game bootstrap, game modes, map registry
-│       │   ├── BhashaVerseCore/   # Auth, HTTP/WS clients, settings, telemetry
-│       │   ├── BhashaVerseCharacter/
-│       │   ├── BhashaVerseWorld/
-│       │   ├── BhashaVerseConversation/
-│       │   ├── BhashaVerseVoice/
-│       │   ├── BhashaVerseQuest/
-│       │   ├── BhashaVerseSocial/
-│       │   ├── BhashaVerseUI/
-│       │   └── BhashaVerseServer/ # Dedicated-server target and authority logic
-│       ├── Content/
-│       │   ├── Worlds/
-│       │   ├── Characters/
-│       │   ├── EnvironmentKits/   # Imported licensed kits, provenance files alongside
-│       │   ├── UI/
-│       │   ├── Audio/
-│       │   └── Localization/
-│       └── Plugins/               # Pinned third-party SDKs / project plugins
+│   └── web/                       # Three.js + WebGPU browser client
+│       ├── package.json
+│       ├── vite.config.ts
+│       ├── index.html
+│       ├── public/                # Fonts, favicon, tiny static assets
+│       └── src/
+│           ├── main.ts
+│           ├── app/               # Boot, routing, React shell, settings, auth UI
+│           ├── renderer/          # WebGPURenderer, TSL nodes, post-processing, quality tiers
+│           ├── world/             # Scene graph, chunk streaming, lighting, LODs, audio emitters
+│           ├── assets/            # Manifest, loaders, cache, budget/fallback
+│           ├── character/         # Controller, camera, input, prediction/interpolation, animation
+│           ├── physics/           # Rapier wrapper, colliders, character controller
+│           ├── net/               # Colyseus client, room protocol, reconnect
+│           ├── interaction/       # Prompts, BeginInteraction/EndInteraction, range hints
+│           ├── conversation/      # Mic capture, AI WSS protocol, playback, captions, lipsync
+│           ├── voice/             # LiveKit client, positional Web Audio, mute/block
+│           ├── quest/             # Quest store/view models, hints, debrief
+│           ├── social/            # Party/friends/private room UI
+│           ├── telemetry/
+│           └── styles/
 ├── services/
-│   └── platform/
+│   ├── realtime/                  # Node/TS + Colyseus zone room service
+│   │   ├── package.json
+│   │   ├── src/
+│   │   │   ├── index.ts
+│   │   │   ├── rooms/             # zone-room.ts, schema.ts, onAuth.ts
+│   │   │   ├── simulation/        # tick, movement validation, Rapier world, triggers
+│   │   │   ├── npc/               # role NPC actors/state
+│   │   │   ├── platformClient.ts  # internal API events
+│   │   │   ├── registry.ts        # room registry, seat reservation, drain/kick
+│   │   │   └── telemetry.ts
+│   │   └── tests/
+│   └── platform/                  # FastAPI modular monolith
 │       ├── pyproject.toml
-│       ├── alembic/               # Database migrations
+│       ├── alembic/
 │       ├── app/
 │       │   ├── main.py
-│       │   ├── core/              # Config, security, DB, Redis, telemetry, errors
-│       │   ├── api/v1/            # Thin HTTP route definitions
+│       │   ├── core/              # config, security, DB, Redis, OTel, errors
+│       │   ├── api/v1/            # thin REST routes
 │       │   ├── modules/
 │       │   │   ├── identity/
 │       │   │   ├── players/
@@ -662,114 +560,98 @@ bhashaverse/
 │       │   │   ├── moderation/
 │       │   │   └── content/
 │       │   ├── ai/
-│       │   │   ├── gateway/       # WebSocket protocol, turn state machine
+│       │   │   ├── gateway/       # WSS protocol + turn state machine
 │       │   │   ├── orchestrator/
 │       │   │   ├── context/
 │       │   │   ├── evaluator/
-│       │   │   ├── providers/     # base interfaces + sarvam + secondary
-│       │   │   ├── prompts/       # Versioned prompt templates
+│       │   │   ├── providers/     # SttProvider, DialogueProvider, TtsProvider, QuestEvaluator
+│       │   │   ├── prompts/
 │       │   │   └── usage/
-│       │   └── workers/           # Async tasks (evaluation, summaries, cleanup)
-│       ├── tests/                 # Unit + integration tests for the service
-│       └── scripts/               # Local seed, content load, smoke checks
+│       │   └── workers/
+│       ├── tests/
+│       └── scripts/
+├── packages/
+│   └── shared/                    # TS types, protocol constants, schemas/validators used by web + realtime
 ├── contracts/
-│   ├── openapi/                   # Versioned OpenAPI documents (source reviewed in CI)
-│   ├── ws/                        # Conversation WebSocket JSON Schemas
+│   ├── openapi/                   # REST contract
+│   ├── ws/                        # AI conversation + room event JSON Schemas
 │   ├── events/                    # Internal domain event schemas
-│   ├── content/                   # JSON Schemas for quests, NPCs, worlds, language packs
-│   └── generated/                 # Generated DTOs/types checked in or built in CI
+│   ├── content/                   # Quest, NPC, world, localization schemas
+│   └── generated/                 # Generated client/server types/DTOs
 ├── content/
-│   ├── languages/                 # Locale packs: codes, fonts, policy defaults
-│   ├── worlds/                    # Bengaluru, etc.; zone/travel metadata
-│   ├── npcs/                      # NPC personas, roles, voices, fallbacks
-│   ├── quests/                    # Quest definitions and scenario templates
-│   ├── localizations/             # en-IN, hi-IN, kn-IN, mr-IN
-│   └── provenance/                # Asset license register, not source art
+│   ├── languages/
+│   ├── worlds/                    # Zone definitions, chunk manifests, portals, spawn points
+│   ├── npcs/
+│   ├── quests/
+│   ├── localizations/
+│   ├── audio/                     # Ambient/static line scripts, announcements, cues
+│   └── provenance/                # Asset license register (no source art)
 ├── infra/
-│   ├── docker/                    # Platform, worker, zone server Dockerfiles
-│   ├── compose/                   # Local development stack
-│   ├── terraform/                 # Cloud resources (cloud provider TBD)
-│   ├── game-servers/              # Zone server image build, startup, drain scripts
-│   └── k8s/                       # Later: Agones/Kubernetes manifests
+│   ├── docker/                    # Platform, worker, realtime, optional local LiveKit
+│   ├── compose/                   # Local stack + fake AI/voice
+│   ├── terraform/                 # Cloud resources (provider TBD)
+│   ├── static/                    # CDN/static hosting config, headers, cache rules
+│   └── k8s/                       # Later: room/platform orchestration
 ├── tools/
-│   ├── content-validator/         # Schema + cross-reference + localization checks
-│   ├── load-sim/                  # Synthetic zone clients and conversation load tests
-│   ├── asset-pipeline/            # Import/validation/naming/thumbnail helpers
-│   └── moderation/                # Operators' import/export helpers (no secrets)
+│   ├── content-validator/
+│   ├── load-sim/                  # Synthetic Colyseus/AI load test clients
+│   ├── asset-pipeline/            # glTF transform, KTX2, meshopt, LOD/thumbnail validation
+│   └── moderation/
 └── tests/
-    ├── contract/                  # Provider adapters, WS protocol, OpenAPI validation
-    ├── integration/               # Platform + DB + Redis with real containers
-    ├── e2e/                       # Headless/scripted client + server flows
-    ├── load/                      # Zone capacity, reconnect storms, AI concurrency
-    └── security/                  # AuthZ, ticket replay, prompt injection suites
+    ├── contract/
+    ├── integration/
+    ├── e2e/                       # Playwright browser + local services (headless Chrome)
+    ├── load/
+    └── security/
 ```
 
 ### 6.1 Directory Responsibilities
 
 | Directory | Responsibility | Change cadence | Notes |
 |---|---|---|---|
-| `apps/game` | Client executable and dedicated server targets; all Unreal runtime code and art references | Milestone-based; source daily | Keep gameplay authority in `BhashaVerseServer`/core modules; avoid Blueprint-only network state |
-| `services/platform` | Platform REST API, AI gateway/orchestrator, workers, database migrations | Daily | One deployable at first; modular package boundaries inside |
-| `contracts` | Machine-readable source of truth for client/server and service/provider interfaces | On contract change, versioned | Breaking changes bump major version and require dual-support window |
-| `content` | Human-authored definitions for NPCs, quests, worlds, localizations | Content sprints, frequent | Validated in CI; no executable code or provider secrets |
-| `infra` | Repeatable environments, images, cloud resources, deployment scripts | With operational changes | Terraform plan reviewed; no state files in git |
-| `tools` | Developer/operator utilities and test simulators | As needed | Simulators must not require production secrets |
-| `tests` | Cross-package verification that cannot live inside one package | Continuous | Contract tests are the gate for provider swaps |
-| `docs` | Architecture, product, decisions, runbooks | Continuous | ADR supersedes rather than silently rewrites decisions |
+| `apps/web` | Browser client, rendering, input, UI, voice clients | Daily | Keep gameplay authority out of client |
+| `services/realtime` | Authoritative Colyseus rooms and ephemeral simulation | Daily | No durable truth; calls platform for facts/events |
+| `services/platform` | REST API, AI gateway/orchestrator, quest/progression, workers | Daily | One deployable + worker at pilot |
+| `packages/shared` | Shared TS types/schemas/protocol constants | On protocol change | Published/imported by web and realtime |
+| `contracts` | Machine-readable contracts for REST, WS, content, events | Versioned | Breaking changes bump major and dual-support |
+| `content` | Authored definitions and localization | Content sprints | Validated in CI; no secrets/executable code |
+| `infra` | Repeatable environments/hosting | With ops changes | Terraform plan reviewed; no state files in git |
+| `tools` | Validators, simulators, asset conversion helpers | As needed | Simulators must not use production secrets |
+| `tests` | Cross-package contract/integration/e2e/load/security | Continuous | E2E uses real browser engine where possible |
 
-### 6.2 Module Boundaries Inside the Platform Service
+### 6.2 Module Boundaries and Service Split Triggers
 
-Use a **modular monolith**: each module owns its tables, domain services, and public functions. API routes are thin. Other modules call an explicit service interface, not another module's ORM models. Domain events may be handled in-process at first and moved to a bus when modules split.
+The Python platform remains modular; realtime is a separate Node service from day one because of runtime fit. Split the AI gateway from FastAPI when:
 
-Modules:
+- WebSocket/audio connections saturate API workers or require independent scaling/deploy cadence.
+- AI provider latency/outage isolation needs a different autoscaling policy.
+- Evaluator backlog slows the conversational path.
 
-- `identity` — accounts, sessions, tokens, roles, consents, account deletion.
-- `players` — profile, languages, learning bands, preferences, social graph.
-- `worlds` — world/zone definitions, shard directory, instance capacity observations.
-- `sessions` — enter/travel/reconnect, seat reservations, ticket signing, party coordination.
-- `quests` — definitions registry, instances, evidence validation, completion.
-- `progression` — XP ledger, levels, achievements, streaks, leaderboards.
-- `conversations` — conversation metadata, turn records, context snapshots, provider usage.
-- `voice` — human voice token issuance, channel policy, mutes/kicks, vendor callbacks.
-- `moderation` — reports, sanctions, audit log, evidence retention.
-- `content` — content registry, schema validation, version activation, localization completeness.
-- `ai` — gateway, orchestrator, context, evaluator, provider adapters, prompts, usage.
+Split workers/evaluator earlier if async queue load affects API latency. Keep DB schemas/module ownership explicit so extraction is mechanical. A message broker is added only when cross-service async volume justifies it; at pilot internal HTTPS + Postgres outbox + Redis is enough.
 
-### 6.3 When to Split a Service
+## 7. Architecture Risks and Mitigations
 
-Do not split because a diagram looks nicer. Split when one or more triggers is measurable:
-
-| Trigger | Likely split | Why |
-|---|---|---|
-| Conversation WebSocket connections or streaming audio saturate API workers, or AI deploys need an independent cadence | `conversation-gateway` / `ai-orchestrator` deployable | Independent scaling, SLO, and failure isolation |
-| Evaluation/analytics backlog delays turn UX | Evaluator workers/queue | Keep latency-sensitive audio path free of batch work |
-| Zone allocation/drain requires a scheduler with host-level knowledge | `game-server-orchestrator` | Different lifecycle and infrastructure permissions |
-| Social features grow (friends, chat, guilds) beyond simple profiles | Social service or managed social platform | Separate ownership and load profile |
-| Moderation team needs a separate tool with strict PII controls | Moderation/admin service | Least privilege and audit isolation |
-| Multiple games/products share accounts, entitlements, progression | Identity/entitlements service | Cross-product reusable boundary |
-
-Until a trigger fires, keep the code modular and the deployable single. Use database schemas/table prefixes per module and an outbox table for reliable domain events; that makes later extraction mechanical.
-
-## 7. Non-Functional Architecture Notes
-
-- **Failure isolation:** AI provider failure affects only NPC replies. Human voice runs through its own vendor. Gameplay continues without the platform for a short read-only window? At alpha, assume gameplay requires platform for new joins and quest state; existing zone sessions continue with local state and queue events when the platform is unavailable.
-- **Idempotency:** client-generated UUIDs for requests that can be retried; server stores key + result for a bounded window (Redis or unique DB constraint). Rewards and ticket consumption use idempotency.
-- **Backpressure:** per-player and per-provider concurrency limits; queue evaluations; reject new conversations with a clear "NPC is busy, try again" instead of unbounded growth.
-- **Data minimization:** no raw audio default retention; hash/pseudonymize telemetry; do not put display names in logs when a player ID suffices.
-- **Versioning:** content definitions have `version`; quest instances store the version they started with. API version in path (`/v1`); WebSocket protocol has `protocolVersion`. Deploy backward-compatible changes during an active session.
-- **Testing seams:** provider adapters have contract tests and recorded fixtures; zone servers can run a fake session service; client has a mock gateway mode for UI development.
-- **Migration path:** Postgres read replicas for analytics; event outbox into a warehouse; message broker only when cross-service async volume justifies it.
-
-## 8. Architecture Risks and Mitigations
-
-| Risk | Architectural mitigation |
+| Risk | Mitigation |
 |---|---|
-| AI latency makes conversation feel sluggish | Streaming at every stage, prompt minimization, cached static lines, prewarmed provider connections, sentence chunking, staged latency SLOs |
-| AI cost from open microphones | Push-to-talk default, server-side quotas, VAD gating, max reply length, cheap evaluator, cache, per-user budget, provider circuit breaker |
-| Vendor outage/rate limit | Provider adapters, secondary provider, queue + fallback static dialogue, circuit breaker, alerting, multi-key within account only where vendor terms allow |
-| Reconnect/travel lose state | Quest/progression in Postgres before acknowledgement; seat reservations and reconnection tokens; zone server stateless with respect to durable progress |
-| Zone server fleet is hard to operate | Lightweight server maps, containerized builds, health/drain endpoints, one zone-instance API, pre-warmed pilot capacity, Agones later |
-| Human voice integration risk | Vivox first, VoiceProvider interface, offline voice-disabled path, Phase 7 bake-off, moderation/report plan from day one |
-| Prompt injection/cheating | Allow-listed facts, deterministic quest rules, no sensitive tools, server-side interaction checks, output constraints, security test suite |
-| Moderation does not scale | Opt-in voice, proximity limits, mute/block/report, vendor review hooks, short evidence retention, staffing model |
-| Repository grows unwieldy | Clear module ownership, content validation, contract versioning, LFS policy, no generated junk checked in, CI time budgets |
+| Browser visual quality/perf falls short | Visual/perf spike in Phase 2 with real station art; quality tiers; baked lighting; LOD/impostors/instancing; WebGL2 fallback; set measurable budgets before content lock |
+| WebGPU/browser fragmentation | Test matrix (Chrome/Edge, Firefox/Safari where supported); feature detection; fallback renderer; automated smoke tests in CI; clear unsupported-browser message |
+| Three.js "not an engine" gaps (streaming, physics, nav, audio) | Budget explicit modules/libraries; prove with spikes; don't rebuild commodities; use Rapier/Colyseus/Web Audio |
+| Colyseus/WebSocket scaling or latency | Load test at 24/40/60 players; room CPU headroom; tick/patch budgets; Redis presence; horizontal rooms; transport interface leaves room for WebTransport |
+| AI latency/cost | Streaming, prompt minimization, push-to-talk, cached static lines, sentence chunking, quotas, circuit breakers, secondary provider |
+| Browser/device audio quirks | User gesture unlock; permission onboarding; echo/autoplay tests across OS/browser/headsets; fallback text/retry paths |
+| LiveKit voice integration/moderation | Phase 7 bake-off; server-issued tokens; room admin APIs; client positional panner tests; default no recording; kill switch |
+| Room/travel/reconnect loses state | Durable quest/progress in Postgres; tickets/reservations; reconnect grace; travel reservation before leaving; idempotent events |
+| Prompt injection/cheating | Server authority; no LLM tools; allow-listed facts; client never decides completion; tests |
+| Asset weight/slow loads | Budgets, compressed textures, meshopt, zone chunks/prefetch, CDN caching, load screens, fallback placeholders |
+| Web security exposure | CSP, token handling, XSS/CORS/CSRF, WebSocket auth/origin checks, dependency scanning, rate limits |
+| Content/asset licensing | License gate/register; web-compatible license check before purchase; no editorial/NC assets |
+
+## 8. Non-Functional Architecture Notes
+
+- **Fail closed on truth, degrade on experience:** if Redis/room lookup is uncertain, reject new admissions with retry rather than overbook; if AI/LiveKit is down, keep exploration/quest state safe and show clear degraded states.
+- **Idempotency:** client-generated request IDs on retryable APIs; server stores key + result; evidence/events/reward ledger unique constraints.
+- **Backpressure:** per-player/per-room/per-provider limits; queue evaluator calls; reject new NPC conversations with "NPC is busy" when saturated.
+- **Data minimization:** no raw audio default; no tokens/audio/transcripts in logs/telemetry; hashed/pseudonymous IDs where possible.
+- **Versioning:** API `/v1`, WebSocket `protocolVersion`, content versions on definitions/instances; clients receive `min_client_build`; room protocol versions enforced at join.
+- **Testing seams:** fake AI/LiveKit providers locally; contract tests for providers and room protocol; Playwright browser E2E; synthetic load simulator.
+- **Migration path:** CDN/asset manifest versioning, Postgres read replicas/warehouse later, WebTransport if profiling justifies, room orchestration platform when scale requires.
