@@ -7,14 +7,50 @@
 
 BhashaVerse is a realistic 3D multiplayer language-immersion game that runs in the browser. Instead of teaching through lessons, it places learners in a believable city where they must speak the target language to get things done: buy a ticket, find a platform, order food, ask for a doctor, attend an interview, or bargain in a market. AI-powered NPCs respond in natural speech, and real players practicing the same language share the same world.
 
-## Play the Demo
+## Install
 
-Needs Node.js 22 or newer and a desktop Chrome or Edge.
+Requirements:
+
+- Node.js 22 or newer (includes npm)
+- Git
+- Google Chrome (used to run the game, convert station characters during setup, and run the browser test)
+- Internet connection for the first setup (station assets are downloaded, not stored in Git)
 
 ```bash
-npm run setup   # installs both apps and downloads the station assets
-npm run dev     # then open http://localhost:5173/
+git clone https://github.com/Prathamesh603/BhashaVerse.git
+cd BhashaVerse
+git switch feat/city-station
+npm run setup
 ```
+
+`npm run setup` installs both apps and builds the station assets. It takes a few minutes.
+
+## Run
+
+```bash
+npm run dev
+```
+
+Open http://localhost:5173/. Ports 5173, 5175 and 5176 must be free. The first load of the city can take up to a minute.
+
+For a production build:
+
+```bash
+npm run build
+npm run preview
+```
+
+## Test
+
+```bash
+npm test            # unit tests, a few seconds, no browser
+npm run test:e2e    # build, then full walkthrough in headless Chrome
+```
+
+Stop `npm run dev` before `npm run test:e2e`, because both use port 5173. Screenshots are written to `apps/web/results/`.
+All cases, including manual checks, are listed in [docs/TEST_CASES.md](docs/TEST_CASES.md).
+
+## How to Play
 
 You start in Mallige Circle, a fictional Bengaluru district. Walk ahead to the railway station and press `F` to enter.
 
@@ -34,7 +70,6 @@ You start in Mallige Circle, a fictional Bengaluru district. Walk ahead to the r
 - City with Kannada, Hindi and English signs, traffic on the left, vehicles you can drive, and nine registered locations.
 - Railway station with concourse, ticket hall, platforms, footbridge, people and mock dialogue.
 - City and station run from one launch and share settings and return position.
-- Production build: `npm run build`, then `npm run preview`. Walkthrough test: `node apps/e2e-game.mjs` (17 checks).
 
 ## Known Limits
 
@@ -135,6 +170,7 @@ apps/
   web/       # station zone (TypeScript, Three.js WebGPU, React HUD, Rapier)
   shared/    # session state and zone transitions
   game.mjs   # one launch for dev, build and preview
+tests/       # unit tests
 docs/        # product, architecture and status documents
 ```
 
@@ -160,6 +196,7 @@ The planned full layout (services, contracts, content, infra) is in [docs/SYSTEM
 | [docs/ARCHITECTURE_DECISIONS.md](docs/ARCHITECTURE_DECISIONS.md) | Key decisions, alternatives, trade-offs, revisit triggers |
 | [docs/PART_01_STATUS.md](docs/PART_01_STATUS.md) | Station demo: what was built and measured |
 | [docs/PART_03_STATUS.md](docs/PART_03_STATUS.md) | City and integration: current state and next task |
+| [docs/TEST_CASES.md](docs/TEST_CASES.md) | Unit, browser and manual test cases |
 | [docs/SOURCES.md](docs/SOURCES.md) | Primary documentation and license references checked during research |
 
 ## Delivery Roadmap at a Glance
