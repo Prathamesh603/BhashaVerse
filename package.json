@@ -1,0 +1,11 @@
+{
+  "name": "bhashaverse",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "setup": "npm install --prefix apps/web && npm install --prefix apps/city && npm run assets --prefix apps/web",
+    "dev": "node apps/game.mjs dev",
+    "build": "npm run typecheck --prefix apps/web && node apps/game.mjs build",
+    "preview": "node apps/game.mjs preview"
+  }
+}
