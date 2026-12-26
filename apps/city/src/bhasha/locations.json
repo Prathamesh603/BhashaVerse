@@ -1,0 +1,11 @@
+[
+  { "id": "blr.plaza", "en": "Central Plaza", "kn": "ಕೇಂದ್ರ ಚೌಕ", "hi": "केंद्रीय चौक", "mr": "मध्यवर्ती चौक", "x": -29.4, "z": 22, "readiness": "marker", "future": "greetings and directions" },
+  { "id": "blr.station", "en": "Railway Station", "kn": "ರೈಲು ನಿಲ್ದಾಣ", "hi": "रेलवे स्टेशन", "mr": "रेल्वे स्थानक", "x": -29.4, "z": -6, "readiness": "interaction", "future": "ticket and platform conversations", "portal": true },
+  { "id": "blr.cafe", "en": "Cafe & Restaurant", "kn": "ಉಪಾಹಾರ ಗೃಹ", "hi": "भोजनालय", "mr": "उपाहारगृह", "x": -10.6, "z": 30, "readiness": "marker", "future": "ordering food" },
+  { "id": "blr.market", "en": "Shopping Market", "kn": "ಮಾರುಕಟ್ಟೆ", "hi": "बाज़ार", "mr": "बाजार", "x": -10.6, "z": -40, "readiness": "marker", "future": "shopping and bargaining" },
+  { "id": "blr.hospital", "en": "Hospital", "kn": "ಆಸ್ಪತ್ರೆ", "hi": "अस्पताल", "mr": "रुग्णालय", "x": -29.4, "z": 120, "readiness": "marker", "future": "describing symptoms" },
+  { "id": "blr.office", "en": "Office Complex", "kn": "ಕಚೇರಿ ಸಂಕೀರ್ಣ", "hi": "कार्यालय परिसर", "mr": "कार्यालय संकुल", "x": -10.6, "z": -130, "readiness": "marker", "future": "workplace talk" },
+  { "id": "blr.bus", "en": "Bus Station", "kn": "ಬಸ್ ನಿಲ್ದಾಣ", "hi": "बस अड्डा", "mr": "बस स्थानक", "x": -29.4, "z": 215, "readiness": "marker", "future": "routes and fares" },
+  { "id": "blr.residential", "en": "Residential Area", "kn": "ವಸತಿ ಪ್ರದೇಶ", "hi": "आवासीय क्षेत्र", "mr": "निवासी भाग", "x": -10.6, "z": -225, "readiness": "marker", "future": "neighbours" },
+  { "id": "blr.government", "en": "Government Office", "kn": "ಸರ್ಕಾರಿ ಕಚೇರಿ", "hi": "सरकारी कार्यालय", "mr": "शासकीय कार्यालय", "x": -29.4, "z": -250, "readiness": "marker", "future": "forms and applications" }
+]
