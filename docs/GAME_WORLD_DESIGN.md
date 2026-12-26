@@ -1,5 +1,7 @@
 # Game World Design
 
+> **Implementation status (2026-12-26):** Built: the fictional district "Mallige Circle, Bengaluru" with nine registered locations. Only the railway station has an interior; the others are doorways on existing frontages (the plaza is a square marker). See [PART_03_STATUS.md](PART_03_STATUS.md).
+
 > Status: Planning baseline · Research snapshot: 2026-12-25 · Browser-only Three.js + WebGPU
 > Related: [PRODUCT_REQUIREMENTS.md](PRODUCT_REQUIREMENTS.md) · [SYSTEM_ARCHITECTURE.md](SYSTEM_ARCHITECTURE.md) · [TECH_STACK.md](TECH_STACK.md) · [ASSET_STRATEGY.md](ASSET_STRATEGY.md)
 

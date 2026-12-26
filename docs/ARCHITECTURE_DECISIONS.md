@@ -1,5 +1,7 @@
 # Architecture Decisions
 
+> **Implementation status (2026-12-26):** ADR-002 (WebGPU with WebGL2 fallback) holds for the station. The city zone deviates: it runs WebGL2 only, because the adopted project uses custom GLSL shaders. This is item A-03, **pending approval by Satyam Tiwari**. City collision uses the upstream walker, not Rapier (ADR-004). See [PART_03_STATUS.md](PART_03_STATUS.md).
+
 > Status: Planning baseline · Research snapshot: 2026-12-25 · Browser-only Three.js + WebGPU
 >
 > This is the decision log for BhashaVerse. All decisions marked **Accepted** are the planning baseline documented in the other architecture files; they are not a substitute for Gate G0/Phase 1 validation. Decisions marked **Proposed** still need a named owner and explicit sign-off before implementation. Numbers in consequences are hypotheses to validate, not measured results or vendor quotes.

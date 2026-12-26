@@ -1,5 +1,7 @@
 # System Architecture
 
+> **Implementation status (2026-12-26):** Built: the browser client only (`apps/web`, `apps/city`, `apps/shared`). No backend service exists. The `services/`, `packages/`, `contracts/`, `content/` and `infra/` folders are not created. See [PART_03_STATUS.md](PART_03_STATUS.md).
+
 > Status: Architecture baseline · Research snapshot: 2026-12-25
 > Related: [TECH_STACK.md](TECH_STACK.md) · [AI_CONVERSATION_ARCHITECTURE.md](AI_CONVERSATION_ARCHITECTURE.md) · [MULTIPLAYER_ARCHITECTURE.md](MULTIPLAYER_ARCHITECTURE.md) · [DEPLOYMENT_ARCHITECTURE.md](DEPLOYMENT_ARCHITECTURE.md)
 

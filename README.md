@@ -1,10 +1,54 @@
 # BhashaVerse — Speak Your Way Through the World
 
-> **Status:** Architecture and planning baseline. No game code, scenes, or assets are included yet.
+> **Status:** Playable browser demo (city and railway station). Voice, AI NPCs, quests and multiplayer are not built yet.
+> **Built by:** Satyam Tiwari
 > **Research snapshot:** 2026-12-25. Vendor capabilities, prices, and licenses must be re-verified before purchase or production use.
 > **Platform:** Browser-only web game built with **Three.js + WebGPU**, served from the web.
 
 BhashaVerse is a realistic 3D multiplayer language-immersion game that runs in the browser. Instead of teaching through lessons, it places learners in a believable city where they must speak the target language to get things done: buy a ticket, find a platform, order food, ask for a doctor, attend an interview, or bargain in a market. AI-powered NPCs respond in natural speech, and real players practicing the same language share the same world.
+
+## Play the Demo
+
+Needs Node.js 22 or newer and a desktop Chrome or Edge.
+
+```bash
+npm run setup   # installs both apps and downloads the station assets
+npm run dev     # then open http://localhost:5173/
+```
+
+You start in Mallige Circle, a fictional Bengaluru district. Walk ahead to the railway station and press `F` to enter.
+
+| Key | Action |
+| --- | --- |
+| WASD, mouse | Move and look (click first) |
+| Shift / Space | Run / jump |
+| `M` | Map and walking route |
+| `1`-`9` | Jump to a location (city) |
+| `F` | Enter or exit the station |
+| `E` | City: ride a vehicle. Station: talk |
+| `V`, `C`, `R`, `Esc` | Station: camera, crouch, reset, pause |
+| `U` | Mute (city) |
+
+## What Works Today
+
+- City with Kannada, Hindi and English signs, traffic on the left, vehicles you can drive, and nine registered locations.
+- Railway station with concourse, ticket hall, platforms, footbridge, people and mock dialogue.
+- City and station run from one launch and share settings and return position.
+- Production build: `npm run build`, then `npm run preview`. Walkthrough test: `node apps/e2e-game.mjs` (17 checks).
+
+## Known Limits
+
+- About 27-33 FPS in the city on Intel Iris Xe at 1080p medium; some spots are below 30.
+- The city renders with WebGL2 only (pending decision A-03). The station uses WebGPU with WebGL2 fallback.
+- Only the station has an interior. People are placeholders. Indian-language text needs native review.
+
+Details: [docs/PART_03_STATUS.md](docs/PART_03_STATUS.md). The sections below describe the **planned** product.
+
+## Credits and Licences
+
+- City base: [HongKongThreejs](https://github.com/imsarah/HongKongThreejs), MIT, Copyright (c) 2026 Prasenjit (StarKnightt). See [apps/city/UPSTREAM.md](apps/city/UPSTREAM.md).
+- Station base model: [Vinish Locations](https://locations.vinish.dev), CC BY 4.0.
+- Textures and props: [Poly Haven](https://polyhaven.com), CC0. Station characters: Microsoft Rocketbox, MIT.
 
 ## Product Principles
 
@@ -86,24 +130,15 @@ Full comparison and rejected alternatives: [docs/TECH_STACK.md](docs/TECH_STACK.
 ## Repository Structure
 
 ```text
-bhashaverse/
-├── README.md
-├── docs/                        # Architecture, product, operations, decisions
-├── apps/
-│   └── web/                     # Three.js + WebGPU browser client (TS, Vite)
-├── services/
-│   ├── platform/                # FastAPI modular monolith (platform + AI orchestration)
-│   └── realtime/                # Node.js + Colyseus authoritative zone rooms
-├── packages/
-│   └── shared/                  # Shared TypeScript types, protocol schemas, validation helpers
-├── contracts/                   # OpenAPI, JSON Schema, WS/event schemas, content schemas
-├── content/                     # Data-driven NPC, quest, world, localization definitions
-├── infra/                       # Docker, compose, Terraform, static hosting, deployment
-├── tools/                       # Content validators, load simulators, asset pipeline scripts
-└── tests/                       # Cross-service integration, end-to-end, load, security tests
+apps/
+  city/      # city zone (JavaScript, Three.js WebGL2)
+  web/       # station zone (TypeScript, Three.js WebGPU, React HUD, Rapier)
+  shared/    # session state and zone transitions
+  game.mjs   # one launch for dev, build and preview
+docs/        # product, architecture and status documents
 ```
 
-Details: [docs/SYSTEM_ARCHITECTURE.md#6-repository-architecture](docs/SYSTEM_ARCHITECTURE.md#6-repository-architecture).
+The planned full layout (services, contracts, content, infra) is in [docs/SYSTEM_ARCHITECTURE.md](docs/SYSTEM_ARCHITECTURE.md#6-repository-architecture).
 
 ## Documentation Map
 
@@ -123,6 +158,8 @@ Details: [docs/SYSTEM_ARCHITECTURE.md#6-repository-architecture](docs/SYSTEM_ARC
 | [docs/DEPLOYMENT_ARCHITECTURE.md](docs/DEPLOYMENT_ARCHITECTURE.md) | Static hosting, environments, scaling, observability, cost envelopes |
 | [docs/DEVELOPMENT_ROADMAP.md](docs/DEVELOPMENT_ROADMAP.md) | Phases, deliverables, dependencies, risks, completion criteria |
 | [docs/ARCHITECTURE_DECISIONS.md](docs/ARCHITECTURE_DECISIONS.md) | Key decisions, alternatives, trade-offs, revisit triggers |
+| [docs/PART_01_STATUS.md](docs/PART_01_STATUS.md) | Station demo: what was built and measured |
+| [docs/PART_03_STATUS.md](docs/PART_03_STATUS.md) | City and integration: current state and next task |
 | [docs/SOURCES.md](docs/SOURCES.md) | Primary documentation and license references checked during research |
 
 ## Delivery Roadmap at a Glance
@@ -145,12 +182,12 @@ Detailed gates, risks, and dependencies: [docs/DEVELOPMENT_ROADMAP.md](docs/DEVE
 
 - Small multidisciplinary team (roughly 6–12 people) with Three.js/TypeScript, backend, technical art/Blender, and AI engineering capability; part-time moderation and legal review.
 - Desktop players have WebGPU-capable browsers and broadband. WebGL2 fallback is supported but lower visual quality.
-- No existing infrastructure, accounts, or content exist in this repository.
+- No backend infrastructure or accounts exist yet; the repository holds the client demo and documents.
 - Budget is not fixed. Cost ranges are planning envelopes, not quotes.
 - Vendor pricing and rate limits in these docs are public list values at the research snapshot; enterprise terms must be negotiated.
 - The product is not a replacement for formal language certification. It is an immersion and speaking-confidence product.
 
-## Next Steps Before Implementation
+## Next Steps Toward the Planned Product
 
 1. Approve the architecture decisions in [docs/ARCHITECTURE_DECISIONS.md](docs/ARCHITECTURE_DECISIONS.md), especially browser-only Three.js/WebGPU, Colyseus room servers, LiveKit voice, and no native client.
 2. Run three time-boxed spikes: web visual/asset quality and frame budget, Sarvam speech latency/cost, and LiveKit browser voice integration.

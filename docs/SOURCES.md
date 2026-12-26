@@ -1,5 +1,7 @@
 # Sources
 
+> **Implementation status (2026-12-26):** Added during implementation: HongKongThreejs (https://github.com/imsarah/HongKongThreejs, MIT, commit 972a474), Poly Haven (CC0), Microsoft Rocketbox (MIT), Vinish Locations railway station (CC BY 4.0, https://locations.vinish.dev). See [PART_03_STATUS.md](PART_03_STATUS.md).
+
 > Status: Research register · Snapshot date: 2026-12-25 · Browser-only Three.js + WebGPU
 >
 > **Verification note:** This register compiles primary documentation, official license pages, and vendor references used while designing BhashaVerse. Some pages were read during research; others are cited as the canonical starting point for a topic and must be checked before purchase, integration, or launch. Vendor capabilities, prices, rate limits, terms, and license rules change frequently. Do not treat a URL's presence here as a measured benchmark, legal advice, or a current quote. Re-verify the specific page, plan, region, and account terms before committing.

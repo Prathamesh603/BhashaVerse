@@ -1,5 +1,7 @@
 # Security and Privacy
 
+> **Implementation status (2026-12-26):** The client demo collects no account, voice or personal data and calls no third-party service at run time. The controls described here for the backend are not implemented. See [PART_03_STATUS.md](PART_03_STATUS.md).
+
 > Status: Planning baseline · Research snapshot: 2026-12-25 · Browser-only Three.js + WebGPU
 > Related: [SYSTEM_ARCHITECTURE.md](SYSTEM_ARCHITECTURE.md) · [TECH_STACK.md](TECH_STACK.md) · [AI_CONVERSATION_ARCHITECTURE.md](AI_CONVERSATION_ARCHITECTURE.md) · [MULTIPLAYER_ARCHITECTURE.md](MULTIPLAYER_ARCHITECTURE.md) · [DEPLOYMENT_ARCHITECTURE.md](DEPLOYMENT_ARCHITECTURE.md)
 >

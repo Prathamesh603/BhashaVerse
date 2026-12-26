@@ -1,5 +1,7 @@
 # Development Roadmap
 
+> **Implementation status (2026-12-26):** Phase 2 (player movement) is working in the browser. Phase 3 (station environment) is partly done: walkable, but not final art and not measured on a discrete GPU. The city foundation from Phase 8 was started early. Phases 4-7 are not started. See [PART_03_STATUS.md](PART_03_STATUS.md).
+
 > Status: Planning baseline · Research snapshot: 2026-12-25 · Browser-only Three.js + WebGPU
 
 This is the delivery plan for BhashaVerse as a browser-only 3D multiplayer language-immersion game: Three.js `WebGPURenderer` + TSL with a WebGL2 fallback, TypeScript/Vite client, Rapier 3D WASM, Node.js/TypeScript Colyseus zone rooms, a Python 3.12 FastAPI modular monolith with AI orchestration, PostgreSQL/Redis/S3/CDN, LiveKit human voice, and Sarvam-first AI adapters.

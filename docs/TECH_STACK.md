@@ -1,5 +1,7 @@
 # Technology Stack
 
+> **Implementation status (2026-12-26):** In use: Three.js, TypeScript, Vite, React (station HUD), Rapier (station only). The city zone is plain JavaScript on WebGL2. Not yet used: Colyseus, FastAPI, PostgreSQL, Redis, LiveKit, Sarvam. See [PART_03_STATUS.md](PART_03_STATUS.md).
+
 > Status: Architecture decision baseline · Research snapshot: 2026-12-25
 > "Verified" means the capability appears in official documentation at the snapshot. It does not mean it has been tested in BhashaVerse. Any performance/cost figure is a hypothesis unless labeled measured.
 

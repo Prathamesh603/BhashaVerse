@@ -1,5 +1,7 @@
 # Database Design
 
+> **Implementation status (2026-12-26):** Not implemented. The only stored data is a browser `localStorage` session (settings and return position). See [PART_03_STATUS.md](PART_03_STATUS.md).
+
 > Status: Planning baseline · Research snapshot: 2026-12-25 · Browser-only Three.js + WebGPU
 > Related: [SYSTEM_ARCHITECTURE.md](SYSTEM_ARCHITECTURE.md) · [QUEST_ENGINE.md](QUEST_ENGINE.md) · [API_DESIGN.md](API_DESIGN.md) · [TECH_STACK.md](TECH_STACK.md) · [SECURITY_AND_PRIVACY.md](SECURITY_AND_PRIVACY.md)
 

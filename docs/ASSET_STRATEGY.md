@@ -1,5 +1,7 @@
 # Asset Strategy
 
+> **Implementation status (2026-12-26):** Assets in use and their licences are listed in `apps/city/UPSTREAM.md`, `apps/web/asset-register.json` and `apps/web/asset-register.characters.json`. City base: HongKongThreejs (MIT). Asset approvals A-01 and A-02 are still pending. See [PART_03_STATUS.md](PART_03_STATUS.md).
+
 > Status: Planning baseline · Research snapshot: 2026-12-25 · Browser-only Three.js + WebGPU
 > Related: [GAME_WORLD_DESIGN.md](GAME_WORLD_DESIGN.md) · [TECH_STACK.md](TECH_STACK.md) · [SYSTEM_ARCHITECTURE.md](SYSTEM_ARCHITECTURE.md) · [PRODUCT_REQUIREMENTS.md](PRODUCT_REQUIREMENTS.md)
 >

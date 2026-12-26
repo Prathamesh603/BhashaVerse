@@ -1,5 +1,7 @@
 # Product Requirements
 
+> **Implementation status (2026-12-26):** Built: a browser demo with a city, a railway station, free roaming, a map and mock dialogue. Not built: voice, AI NPCs, quests, progression, accounts, multiplayer. See [PART_03_STATUS.md](PART_03_STATUS.md).
+
 > Status: Planning baseline · Research snapshot: 2026-12-25
 > Platform: browser-only web game (Three.js + WebGPU, WebGL2 fallback).
 

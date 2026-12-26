@@ -1,5 +1,7 @@
 # API Design
 
+> **Implementation status (2026-12-26):** Not implemented. No HTTP or WebSocket API exists. See [PART_03_STATUS.md](PART_03_STATUS.md).
+
 > Status: Interface baseline · Research snapshot: 2026-12-25 · Browser-only Three.js + WebGPU
 > Related: [SYSTEM_ARCHITECTURE.md](SYSTEM_ARCHITECTURE.md) · [MULTIPLAYER_ARCHITECTURE.md](MULTIPLAYER_ARCHITECTURE.md) · [AI_CONVERSATION_ARCHITECTURE.md](AI_CONVERSATION_ARCHITECTURE.md) · [DATABASE_DESIGN.md](DATABASE_DESIGN.md) · [SECURITY_AND_PRIVACY.md](SECURITY_AND_PRIVACY.md)
 

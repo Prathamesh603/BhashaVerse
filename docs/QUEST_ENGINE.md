@@ -1,5 +1,7 @@
 # Quest Engine
 
+> **Implementation status (2026-12-26):** Not implemented. The station has a small mock "Find Your Platform" rehearsal on the client; it is not the quest engine described here. See [PART_03_STATUS.md](PART_03_STATUS.md).
+
 > Status: Planning baseline · Research snapshot: 2026-12-25 · Browser-only Three.js + WebGPU
 > Related: [SYSTEM_ARCHITECTURE.md](SYSTEM_ARCHITECTURE.md) · [AI_CONVERSATION_ARCHITECTURE.md](AI_CONVERSATION_ARCHITECTURE.md) · [DATABASE_DESIGN.md](DATABASE_DESIGN.md) · [API_DESIGN.md](API_DESIGN.md) · [PRODUCT_REQUIREMENTS.md](PRODUCT_REQUIREMENTS.md)
 

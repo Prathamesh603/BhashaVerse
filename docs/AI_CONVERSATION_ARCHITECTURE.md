@@ -1,5 +1,7 @@
 # AI Conversation Architecture
 
+> **Implementation status (2026-12-26):** Not implemented. Station dialogue is fixed mock text, labelled as mock in the UI. No Sarvam call, microphone capture or audio synthesis exists. See [PART_03_STATUS.md](PART_03_STATUS.md).
+
 > Status: Planning baseline · Research snapshot: 2026-12-25 · Browser-only Three.js + WebGPU
 > Related: [SYSTEM_ARCHITECTURE.md](SYSTEM_ARCHITECTURE.md) · [TECH_STACK.md](TECH_STACK.md) · [PRODUCT_REQUIREMENTS.md](PRODUCT_REQUIREMENTS.md) · [QUEST_ENGINE.md](QUEST_ENGINE.md) · [SECURITY_AND_PRIVACY.md](SECURITY_AND_PRIVACY.md)
 >
