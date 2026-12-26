@@ -14,7 +14,7 @@ for (const tier of tiers.length ? tiers : ['']) {
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   const t0 = Date.now();
-  await page.goto('http://127.0.0.1:4195/' + (tier ? '?quality=' + tier : ''));
+  await page.goto('http://127.0.0.1:4195/' + (tier ? '?quality=' + tier : '') + (process.env.EXTRA ?? ''));
   await page.waitForFunction(() => window.__sceneReady === true, null, { timeout: 240000, polling: 500 });
   const loadS = (Date.now() - t0) / 1000;
   await page.waitForTimeout(15000); // shader warm-up and dynamic resolution settle

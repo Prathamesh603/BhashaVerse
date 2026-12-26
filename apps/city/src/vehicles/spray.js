@@ -199,6 +199,7 @@ export function createWake(scene, maxWheels = 4) {
         // (the ring ~0.2 m out from the tyre's sides, so it shows past the body)
         dir[i * 4] = w.fx; dir[i * 4 + 1] = w.fz; dir[i * 4 + 2] = w.R * 2.1; dir[i * 4 + 3] = Math.min(2.6, w.speed * 0.32);
       }
+      mesh.visible = new URLSearchParams(location.search).has('noopt') || str.some((s) => s > 0.01);
       iPos.needsUpdate = iDir.needsUpdate = true;
     },
   };

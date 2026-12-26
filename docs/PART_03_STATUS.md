@@ -18,7 +18,7 @@ This authorisation does not approve a permanent WebGL2-only architecture.
 - Shared session (`apps/shared/session.js`): quality, sensitivity, volume, camera mode, return position.
 
 ## Walkthrough
-17/17 checks passed in headless Chrome: spawn, map, walk to station, two round trips, station map, fast travel, refresh, no console errors.
+17/17 checks passed (rerun after the second pass) in headless Chrome: spawn, map, walk to station, two round trips, station map, fast travel, refresh, no console errors.
 
 ## Performance (headless, Intel Iris Xe hardware via D3D11, 1920x1080, average FPS)
 | Spot | medium before | medium after | low before | low after |
@@ -37,6 +37,19 @@ with the real materials; shadows and post-processing made little difference. Cha
 (high 2, medium and low none) and a smaller pixel budget on medium and low. Low previously rendered the same
 resolution as medium. Next step: cheaper facade and hotel shaders, then measure again.
 
+### Second pass (depth prepass on facades, sky drawn last, idle wheel-wake hidden)
+Alternating A/B runs at medium, two rounds, average FPS (`EXTRA='&noopt'` turns the three changes off):
+
+| Spot | off | on |
+| --- | --- | --- |
+| plaza | 26.8 | 26.9 |
+| street | 24.2 | 32.7 |
+| station door | 25.3 | 29.6 |
+| walking | 25.0 | 31.8 |
+
+Single runs vary by about 6 FPS on this laptop, so treat these as approximate. Median frame time is mostly 33 ms.
+Plaza is still below 30 FPS.
+
 ## Known limits
 - Two renderers: city WebGL2 (custom shaders), station WebGPU with WebGL2 fallback. Each zone is its own page, so
   only one is ever loaded. There is no shared HUD or settings screen; the city has no settings UI.
@@ -52,4 +65,4 @@ resolution as medium. Next step: cheaper facade and hotel shaders, then measure 
 - Multiple cities (Courier City, Worldhood): requested, not started. Next after this foundation; licences to verify.
 
 ## Next task
-Reduce city shader cost until plaza and walking exceed 30 FPS.
+Simplify the facade shader on medium and low until the plaza holds 30 FPS.

@@ -4,6 +4,7 @@ import { createPost } from './renderer/post.js';
 import { buildPlaceholders } from './world/placeholders.js';
 import { load as loadSession } from '../../shared/session.js';
 import { createFastTravel } from './player/fasttravel.js';
+import { addFacadeDepthPrepass } from './bhasha/perf.js';
 import { createMap } from './bhasha/map.js';
 import { buildLocations } from './bhasha/locations.js';
 import { buildHkBuildings } from './world/hk-buildings.js'; // Causeway Bay frontage, both sides
@@ -206,6 +207,7 @@ audio.setAutoSteps(false);   // the walker drives the footsteps
 // --- PEOPLE hook: Mixamo passers-by (the procedural figures if the models don't load);
 // their circle colliders move with them ---
 await nextFrame();
+if (!params.has('noopt')) addFacadeDepthPrepass(scene); // BhashaVerse
 const peopleAssets = await peopleLoad;
 const people = peopleAssets
   ? buildCrowd(scene, peopleAssets, { beach, hotels, walker: controls, shot: SHOT, mode: params.get('people'), getCars: () => traffic.cars })

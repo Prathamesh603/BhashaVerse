@@ -456,7 +456,7 @@ export async function createSky(renderer, scene, { requestShadow = () => { rende
 
   const dome = new THREE.Mesh(new THREE.SphereGeometry(1000, 64, 32), makeSkyMaterial(0));
   dome.frustumCulled = false;
-  dome.renderOrder = -10;
+  dome.renderOrder = new URLSearchParams(location.search).has('noopt') ? -10 : 1000;
   scene.add(dome);
 
   const envScene = new THREE.Scene();

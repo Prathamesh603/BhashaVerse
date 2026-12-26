@@ -11,23 +11,27 @@ await page.waitForFunction(() => window.__sceneReady === true, null, { timeout: 
 await page.waitForTimeout(12000);
 console.log(await page.evaluate(async () => {
   const { renderer, scene } = window.__bv;
-  const measure = () => new Promise((done) => {
+  const measure = (ms = 4000) => new Promise((done) => {
     let n = 0, start;
     requestAnimationFrame(function f(now) {
       start ??= now;
-      if (++n && now - start < 4000) return requestAnimationFrame(f);
+      if (++n && now - start < ms) return requestAnimationFrame(f);
       done(+((now - start) / (n - 1)).toFixed(1));
     });
   });
   const out = [`pixelRatio ${renderer.getPixelRatio()} canvas ${renderer.domElement.width}x${renderer.domElement.height}`, 'base ' + await measure()];
   const render = renderer.render.bind(renderer);
   renderer.render = () => {}; out.push('no draw ' + await measure()); renderer.render = render;
-  for (const r of [0.6, 0.45]) { renderer.setPixelRatio(r); renderer.setSize(innerWidth, innerHeight); window.__bv.post.setPixelRatio(r); window.__bv.post.setSize(innerWidth, innerHeight); out.push(`pixelRatio ${r} ${await measure()}`); }
-  renderer.setPixelRatio(0.8); renderer.setSize(innerWidth, innerHeight); window.__bv.post.setPixelRatio(0.8); window.__bv.post.setSize(innerWidth, innerHeight);
-  renderer.render = (sc, cam) => { if (sc !== scene) render(sc, cam); }; out.push('post passes only ' + await measure()); renderer.render = render;
-  const saved = []; scene.traverse((o) => { if (o.isMesh) saved.push([o, o.material]); });
-  const flat = new window.__bv.THREE.MeshBasicMaterial({ color: 0x888888 });
-  for (const [o] of saved) o.material = flat; out.push('flat materials ' + await measure()); for (const [o, m] of saved) o.material = m;
+  const T = window.__bv.THREE;
+  const flat = new T.MeshBasicMaterial({ color: 0x888888 });
+  const depth = new T.MeshBasicMaterial({ colorWrite: false });
+  const solid = []; scene.traverse((o) => { const m = o.material; if (o.isMesh && !o.isInstancedMesh && m && !Array.isArray(m) && !m.transparent && !m.alphaTest && m.isMeshStandardMaterial) solid.push(o); });
+  for (let round = 0; round < 2; round++) {
+    out.push('plain ' + await measure(3000));
+    const extra = solid.map((o) => { const c = new T.Mesh(o.geometry, depth); c.renderOrder = -5; c.matrixAutoUpdate = false; o.updateWorldMatrix(true, false); c.matrix.copy(o.matrixWorld); c.visible = o.visible; scene.add(c); return c; });
+    out.push(`depth prepass (${extra.length}) ` + await measure(3000));
+    extra.forEach((c) => scene.remove(c));
+  }
   return out.join('\n');
 }));
 await browser.close();
