@@ -50,20 +50,69 @@ npm run test:e2e    # build, then full walkthrough in headless Chrome
 Stop `npm run dev` before `npm run test:e2e`, because both use port 5173. Screenshots are written to `apps/web/results/`.
 All cases, including manual checks, are listed in [docs/TEST_CASES.md](docs/TEST_CASES.md).
 
-## How to Play
+## Test the Game Yourself
 
-You start in Mallige Circle, a fictional Bengaluru district. Walk ahead to the railway station and press `F` to enter.
+Run `npm run dev`, open http://localhost:5173/ and wait for the city to load. Then follow the steps in order.
+
+### City controls
 
 | Key | Action |
 | --- | --- |
-| WASD, mouse | Move and look (click first) |
-| Shift / Space | Run / jump |
-| `M` | Map and walking route |
-| `1`-`9` | Jump to a location (city) |
-| `F` | Enter or exit the station |
-| `E` | City: ride a vehicle. Station: talk |
-| `V`, `C`, `R`, `Esc` | Station: camera, crouch, reset, pause |
-| `U` | Mute (city) |
+| Click | Capture the mouse. Do this first |
+| Mouse | Look around |
+| `W` `A` `S` `D` | Walk |
+| `Shift` or `Caps Lock` | Run |
+| `Space` | Jump (handbrake in a vehicle) |
+| `E` | Get on or off a bike or car |
+| `C` | Change camera while driving |
+| `H` | Horn |
+| `Q` | Car radio |
+| `R` | Put the vehicle back on the road |
+| `M` | Open or close the map |
+| `N`, `Shift`+`N` | Hide the small map; keep north at the top |
+| `1`-`9` | Jump to a location |
+| `F` | Enter the railway station (at its door) |
+| `U` | Mute or unmute |
+| `Esc` | Release the mouse, close the map |
+
+### Station controls
+
+| Key | Action |
+| --- | --- |
+| Click | Capture the mouse |
+| `W` `A` `S` `D`, mouse | Walk and look |
+| `Shift` / `Space` / `C` | Run / jump / crouch |
+| `E` | Talk to a person |
+| `M` | Station map |
+| `V` | First or third person |
+| `R` | Go back to the start point |
+| `F` | Exit to the city (back of the concourse) |
+| `Esc` | Pause menu: graphics, mouse sensitivity, volume, exit to city |
+
+### Step-by-step check
+
+| # | Do this | You should see |
+| --- | --- | --- |
+| 1 | Open the game | You stand on a footpath in Mallige Circle; signs in Kannada, Hindi and English |
+| 2 | Click, move the mouse, walk with `WASD` | View turns and you move |
+| 3 | Run with `Shift`, jump with `Space` | Faster movement; a jump |
+| 4 | Walk into a wall or railing | You stop; you do not pass through |
+| 5 | Press `M`, click "Railway Station", press `M` | A yellow route on the map, then an arrow and distance at the top |
+| 6 | Walk forward about 20 m to the red station board | "Press F to enter the Railway Station" |
+| 7 | Press `F` | Loading screen, then the station; click "Enter the concourse" |
+| 8 | Walk around: ticket counter, information desk, platforms | A train and people; the area name changes at the top |
+| 9 | Stand near a person and press `E` | Dialogue in three languages, marked as mock |
+| 10 | Press `M`, `V`, `C`, `Esc` | Station map, third person, crouch, pause menu |
+| 11 | Walk back to the station name board and press `F` | You return to the city beside the station door |
+| 12 | Repeat steps 7 and 11 | Same result every time |
+| 13 | Press `1` to `9` one at a time | You jump to each location |
+| 14 | Stand beside a vehicle, press `E`, drive, press `E` again | You drive on the left side of the road |
+| 15 | Reload the page | You start at the plaza again |
+
+If graphics are slow, add `?quality=low` to the address.
+To report a problem, note the step number, what happened, your browser and your graphics card.
+
+Known: third person (`V`) does nothing in the city, and only the station can be entered.
 
 ## What Works Today
 
