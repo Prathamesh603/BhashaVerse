@@ -1,0 +1,111 @@
+{
+  "_note": "MOCK dialogue fixtures for Part 1. No AI is involved. Kannada and Hindi lines await native-speaker review.",
+  "npcs": [
+    {
+      "id": "info_desk",
+      "name": "Information desk",
+      "position": [
+        7,
+        3.5,
+        25.2
+      ],
+      "rotationY": 0,
+      "clip": "talk",
+      "lines": [
+        {
+          "kn": "ನಮಸ್ಕಾರ! ನಿಮಗೆ ಏನು ಸಹಾಯ ಬೇಕು?",
+          "hi": "नमस्ते! आपको क्या मदद चाहिए?",
+          "en": "Hello! How can I help you?"
+        },
+        {
+          "kn": "ಟಿಕೆಟ್ ಕೌಂಟರ್ ಎಡಭಾಗದಲ್ಲಿದೆ.",
+          "hi": "टिकट काउंटर बाईं ओर है।",
+          "en": "The ticket counter is on the left."
+        }
+      ],
+      "avatar": "Female_Adult_07"
+    },
+    {
+      "id": "ticket_clerk",
+      "reach": 5.5,
+      "name": "Ticket clerk",
+      "position": [
+        -19.2,
+        3.5,
+        27
+      ],
+      "rotationY": 1.5708,
+      "clip": "talk",
+      "lines": [
+        {
+          "kn": "ಎಲ್ಲಿಗೆ ಹೋಗಬೇಕು?",
+          "hi": "कहाँ जाना है?",
+          "en": "Where do you want to go?"
+        },
+        {
+          "kn": "ಮೈಸೂರು ರೈಲು ಪ್ಲಾಟ್‌ಫಾರ್ಮ್ ಒಂದರಿಂದ ಹೊರಡುತ್ತದೆ.",
+          "hi": "मैसूरु की ट्रेन प्लेटफ़ॉर्म एक से जाती है।",
+          "en": "The Mysuru train leaves from platform one."
+        }
+      ],
+      "avatar": "Male_Adult_08"
+    },
+    {
+      "id": "platform_assistant",
+      "name": "Platform assistant",
+      "position": [
+        30,
+        3.5,
+        14
+      ],
+      "rotationY": -1.5708,
+      "clip": "idle",
+      "lines": [
+        {
+          "kn": "ಪ್ಲಾಟ್‌ಫಾರ್ಮ್ ಎರಡು ಮತ್ತು ಮೂರಕ್ಕೆ ಮೇಲ್ಸೇತುವೆ ಬಳಸಿ.",
+          "hi": "प्लेटफ़ॉर्म दो और तीन के लिए पुल का उपयोग करें।",
+          "en": "Use the footbridge for platforms two and three."
+        }
+      ],
+      "avatar": "Security_Male_01"
+    },
+    {
+      "id": "food_vendor",
+      "name": "Tea and snacks vendor",
+      "position": [
+        -9,
+        3.5,
+        34.6
+      ],
+      "rotationY": 3.1416,
+      "clip": "idle",
+      "lines": [
+        {
+          "kn": "ಬಿಸಿ ಚಹಾ, ಕಾಫಿ! ಏನು ಕೊಡಲಿ?",
+          "hi": "गरम चाय, कॉफ़ी! क्या दूँ?",
+          "en": "Hot tea, coffee! What can I get you?"
+        }
+      ],
+      "avatar": "Chef_Female_01"
+    },
+    {
+      "id": "waiting_passenger",
+      "name": "Waiting passenger",
+      "position": [
+        18.5,
+        3.5,
+        23
+      ],
+      "rotationY": 0,
+      "clip": "sit",
+      "lines": [
+        {
+          "kn": "ನಾನು ಹತ್ತು ಗಂಟೆಯ ರೈಲಿಗಾಗಿ ಕಾಯುತ್ತಿದ್ದೇನೆ.",
+          "hi": "मैं दस बजे की ट्रेन का इंतज़ार कर रहा हूँ।",
+          "en": "I am waiting for the ten o'clock train."
+        }
+      ],
+      "avatar": "Male_Adult_02"
+    }
+  ]
+}

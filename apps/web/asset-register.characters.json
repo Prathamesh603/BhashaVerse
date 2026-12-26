@@ -1,0 +1,101 @@
+[
+  {
+    "id": "Female_Adult_07",
+    "url": "https://github.com/microsoft/Microsoft-Rocketbox/tree/master/Assets/Avatars/Adults/Female_Adult_07",
+    "creator": "Microsoft (Rocketbox)",
+    "license": "MIT",
+    "attributionRequired": true,
+    "credit": "Microsoft Rocketbox Avatar Library, MIT License, Copyright (c) Microsoft Corporation",
+    "sourceBytes": 67700828,
+    "runtimeBytes": 834404,
+    "modification": "FBX to glTF, textures 1024 WebP, specular maps dropped, Meshopt"
+  },
+  {
+    "id": "Male_Adult_08",
+    "url": "https://github.com/microsoft/Microsoft-Rocketbox/tree/master/Assets/Avatars/Adults/Male_Adult_08",
+    "creator": "Microsoft (Rocketbox)",
+    "license": "MIT",
+    "attributionRequired": true,
+    "credit": "Microsoft Rocketbox Avatar Library, MIT License, Copyright (c) Microsoft Corporation",
+    "sourceBytes": 67617868,
+    "runtimeBytes": 719132,
+    "modification": "FBX to glTF, textures 1024 WebP, specular maps dropped, Meshopt"
+  },
+  {
+    "id": "Security_Male_01",
+    "url": "https://github.com/microsoft/Microsoft-Rocketbox/tree/master/Assets/Avatars/Professions/Security_Male_01",
+    "creator": "Microsoft (Rocketbox)",
+    "license": "MIT",
+    "attributionRequired": true,
+    "credit": "Microsoft Rocketbox Avatar Library, MIT License, Copyright (c) Microsoft Corporation",
+    "sourceBytes": 63507752,
+    "runtimeBytes": 885388,
+    "modification": "FBX to glTF, textures 1024 WebP, specular maps dropped, Meshopt"
+  },
+  {
+    "id": "Chef_Female_01",
+    "url": "https://github.com/microsoft/Microsoft-Rocketbox/tree/master/Assets/Avatars/Professions/Chef_Female_01",
+    "creator": "Microsoft (Rocketbox)",
+    "license": "MIT",
+    "attributionRequired": true,
+    "credit": "Microsoft Rocketbox Avatar Library, MIT License, Copyright (c) Microsoft Corporation",
+    "sourceBytes": 50876016,
+    "runtimeBytes": 605308,
+    "modification": "FBX to glTF, textures 1024 WebP, specular maps dropped, Meshopt"
+  },
+  {
+    "id": "Male_Adult_02",
+    "url": "https://github.com/microsoft/Microsoft-Rocketbox/tree/master/Assets/Avatars/Adults/Male_Adult_02",
+    "creator": "Microsoft (Rocketbox)",
+    "license": "MIT",
+    "attributionRequired": true,
+    "credit": "Microsoft Rocketbox Avatar Library, MIT License, Copyright (c) Microsoft Corporation",
+    "sourceBytes": 67649004,
+    "runtimeBytes": 704732,
+    "modification": "FBX to glTF, textures 1024 WebP, specular maps dropped, Meshopt"
+  },
+  {
+    "id": "Female_Adult_02",
+    "url": "https://github.com/microsoft/Microsoft-Rocketbox/tree/master/Assets/Avatars/Adults/Female_Adult_02",
+    "creator": "Microsoft (Rocketbox)",
+    "license": "MIT",
+    "attributionRequired": true,
+    "credit": "Microsoft Rocketbox Avatar Library, MIT License, Copyright (c) Microsoft Corporation",
+    "sourceBytes": 55106972,
+    "runtimeBytes": 851240,
+    "modification": "FBX to glTF, textures 1024 WebP, specular maps dropped, Meshopt"
+  },
+  {
+    "id": "Delivery_Male_01",
+    "url": "https://github.com/microsoft/Microsoft-Rocketbox/tree/master/Assets/Avatars/Professions/Delivery_Male_01",
+    "creator": "Microsoft (Rocketbox)",
+    "license": "MIT",
+    "attributionRequired": true,
+    "credit": "Microsoft Rocketbox Avatar Library, MIT License, Copyright (c) Microsoft Corporation",
+    "sourceBytes": 50843136,
+    "runtimeBytes": 795780,
+    "modification": "FBX to glTF, textures 1024 WebP, specular maps dropped, Meshopt"
+  },
+  {
+    "id": "Business_Male_02",
+    "url": "https://github.com/microsoft/Microsoft-Rocketbox/tree/master/Assets/Avatars/Professions/Business_Male_02",
+    "creator": "Microsoft (Rocketbox)",
+    "license": "MIT",
+    "attributionRequired": true,
+    "credit": "Microsoft Rocketbox Avatar Library, MIT License, Copyright (c) Microsoft Corporation",
+    "sourceBytes": 67630172,
+    "runtimeBytes": 663164,
+    "modification": "FBX to glTF, textures 1024 WebP, specular maps dropped, Meshopt"
+  },
+  {
+    "id": "rocketbox_clips",
+    "url": "https://github.com/microsoft/Microsoft-Rocketbox/tree/master/Assets/Animations",
+    "creator": "Microsoft (Rocketbox)",
+    "license": "MIT",
+    "attributionRequired": true,
+    "credit": "Microsoft Rocketbox Avatar Library, MIT License, Copyright (c) Microsoft Corporation",
+    "sourceBytes": 0,
+    "runtimeBytes": 1078760,
+    "modification": "rotations and hip height only, played in place"
+  }
+]

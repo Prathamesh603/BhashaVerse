@@ -1,0 +1,64 @@
+<!doctype html><script type="module">
+// Offline converter page: Rocketbox FBX to glTF, run by tools/build-characters.mjs.
+import * as THREE from 'three';
+import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
+import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
+
+const manager = new THREE.LoadingManager();
+// FBX files point at TGA textures; textures are assigned below from converted PNGs instead.
+manager.setURLModifier((u) => (/\.tga$/i.test(u) ? 'data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==' : u));
+const fbx = new FBXLoader(manager);
+const textures = new THREE.TextureLoader();
+const b64 = (buf) => new Promise((ok) => { const r = new FileReader(); r.onload = () => ok(r.result.split(',')[1]); r.readAsDataURL(new Blob([buf])); });
+const glb = async (object, animations = []) => b64(await new GLTFExporter().parseAsync(object, { binary: true, animations, onlyVisible: false }));
+
+window.avatar = async (dir, prefix) => {
+  const model = await fbx.loadAsync(`${dir}/model.fbx`);
+  const tex = async (file, srgb) => {
+    const t = await textures.loadAsync(`${dir}/${file}.png`);
+    t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+    return t;
+  };
+  const made = {};
+  const make = async (part) => {
+    const hair = part === 'opacity';
+    return new THREE.MeshStandardMaterial({
+      name: part, roughness: 0.75, map: await tex(`${part}_color`, true),
+      ...(hair ? { alphaTest: 0.5, side: THREE.DoubleSide } : { normalMap: await tex(`${part}_normal`, false) }),
+    });
+  };
+  const meshes = [];
+  model.traverse((o) => o.isMesh && meshes.push(o));
+  for (const mesh of meshes) {
+    const list = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    const next = [];
+    for (const m of list) {
+      const part = /opacity/i.test(m.name) ? 'opacity' : /equip/i.test(m.name) ? 'equipment' : /head/i.test(m.name) ? 'head' : 'body';
+      next.push(await (made[part] ??= make(part)));
+    }
+    mesh.material = Array.isArray(mesh.material) ? next : next[0];
+  }
+  model.animations = [];
+  return glb(model);
+};
+
+window.clips = async (files) => {
+  const out = [];
+  let skeleton;
+  for (const [name, url] of files) {
+    const source = await fbx.loadAsync(url);
+    skeleton ??= source;
+    const clip = source.animations.sort((a, b) => b.duration - a.duration)[0];
+    // Keep bone rotations and the hip height only, so clips play in place on every body.
+    clip.tracks = clip.tracks.filter((t) => t.name.endsWith('.quaternion') || t.name === 'Bip01.position');
+    for (const t of clip.tracks) if (t.name === 'Bip01.position') {
+      const v = t.values;
+      for (let i = 3; i < v.length; i += 3) { v[i] = v[0]; v[i + 2] = v[2]; }
+    }
+    clip.name = name;
+    out.push(clip);
+  }
+  return glb(skeleton, out);
+};
+window.ready = true;
+</script>

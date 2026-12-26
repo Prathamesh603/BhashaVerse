@@ -1,0 +1,21 @@
+{
+  "_note": "DEVELOPMENT REHEARSAL of Find Your Platform. Client-side mock only: not the quest engine, grants nothing.",
+  "title": "Find Your Platform (rehearsal)",
+  "steps": [
+    {
+      "id": "ask_information",
+      "text": "Ask at the information desk",
+      "talk": "info_desk"
+    },
+    {
+      "id": "ask_ticket",
+      "text": "Ask for a ticket at the ticket counter",
+      "talk": "ticket_clerk"
+    },
+    {
+      "id": "reach_platform",
+      "text": "Go to Platform 1",
+      "area": "Platform 1"
+    }
+  ]
+}
